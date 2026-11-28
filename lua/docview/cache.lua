@@ -6,7 +6,7 @@
 --   <path hash>-<version hash>/  one version of one document: page-NNNN-DPI.png,
 --                                document.pdf (Office files), source (the document's path)
 --   edit/<path hash>/            working files of an editing session
--- Backups live in stdpath("data")/docview/backups as <name>-YYYYMMDD-HHMMSS.<ext>.
+-- Earlier versions live in stdpath("data")/docview/backups/<path hash>/ (docview.history).
 local M = {}
 
 local DAY = 86400
@@ -150,34 +150,52 @@ function M.prune(on_done)
       end
     end
 
-    -- Backups: the newest few per document, and none older than the age limit.
-    local backups = vim.fn.stdpath("data") .. "/docview/backups"
-    if vim.fn.isdirectory(backups) == 1 then
-      local groups = {}
-      for name, kind in vim.fs.dir(backups) do
-        local doc, y, mo, d, h, mi, sec, ext =
-          name:match("^(.*)%-(%d%d%d%d)(%d%d)(%d%d)%-(%d%d)(%d%d)(%d%d)%.([^.]+)$")
-        if kind == "file" and doc then
-          local key = doc .. "." .. ext
-          groups[key] = groups[key] or {}
-          table.insert(groups[key], {
-            file = backups .. "/" .. name,
-            st = stat(backups .. "/" .. name),
-            -- From the name: a copied file may keep the original document's modification time.
-            made = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = sec }),
-          })
-        end
-      end
-      for _, list in pairs(groups) do
+    -- Earlier versions: the newest few per document, and none older than the age limit.
+    -- Each document has a folder (see docview.history); files directly in the backups
+    -- folder are from before that, grouped by document name.
+    local history = require("docview.history")
+    local backups = history.root()
+    local function trim(list, sorted)
+      if not sorted then
         table.sort(list, function(a, b)
           return a.file > b.file -- the timestamp in the name sorts newest first
         end)
-        for i, b in ipairs(list) do
-          if i > cfg.backups_keep or now - b.made > cfg.backups_max_age_days * DAY then
-            remove_file(b.file, b.st)
+      end
+      for i, b in ipairs(list) do
+        -- Age from the name: a copied file may keep the original document's modification time.
+        if i > cfg.backups_keep or now - b.made > cfg.backups_max_age_days * DAY then
+          remove_file(b.file, stat(b.file))
+        end
+      end
+    end
+    if vim.fn.isdirectory(backups) == 1 then
+      local legacy = {}
+      for name, kind in vim.fs.dir(backups) do
+        if kind == "directory" then
+          local dir = backups .. "/" .. name
+          trim(vim.tbl_map(function(v)
+            return { file = v.file, made = v.time }
+          end, history.versions_in(dir)), true)
+          local left = false
+          for file in vim.fs.dir(dir) do
+            left = left or file ~= "source"
+          end
+          if not left then
+            vim.fn.delete(dir, "rf")
+          end
+        elseif kind == "file" then
+          local doc, ext = name:match("^(.*)%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%.([^.]+)$")
+          local made = doc and history.time_of(name:sub(#doc + 2))
+          if made then
+            local key = doc .. "." .. ext
+            legacy[key] = legacy[key] or {}
+            table.insert(legacy[key], { file = backups .. "/" .. name, made = made })
           end
         end
         pause()
+      end
+      for _, list in pairs(legacy) do
+        trim(list)
       end
     end
   end

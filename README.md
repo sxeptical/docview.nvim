@@ -45,11 +45,28 @@ on every save. `:e` returns to the viewer.
 | `.rtf`                   | Markdown  | Text and basic formatting                                                    | Fonts and page layout                                                                          |
 | `.xlsx`                  | CSV       | Values, formulas (shown as `=SUM(A1:A3)`), sheets (`### Sheet: Name` lines)  | Cell formatting, number formats (dates become numbers), column widths, charts                  |
 
-Before the first save of each editing session the original is copied to
-`~/.local/share/nvim/docview/backups/`, so nothing is ever lost. `:w notes.md` or
-`:w data.csv` writes the Markdown/CSV itself; `:w copy.docx` saves a converted copy.
+`:w notes.md` or `:w data.csv` writes the Markdown/CSV itself; `:w copy.docx` saves a converted copy.
 
 Editing Word, ODT and RTF needs [pandoc](https://pandoc.org): `brew install pandoc`.
+
+## Version history
+
+Every save keeps the version it replaces, in a history per document
+(`~/.local/share/nvim/docview/backups/`). Saving without changes adds nothing.
+
+`gh` in a document (or `:DocviewHistory [file]`) lists its versions, newest first, with
+a preview of each version's pages or text:
+
+| Key in the list | Action                                                         |
+| --------------- | -------------------------------------------------------------- |
+| `<CR>`          | Open that version beside the document (read-only)              |
+| `<C-e>`         | Compare its text with the current version, side by side        |
+| `<C-o>`         | Restore it; the current version is kept in the history first   |
+
+Restoring is refused while the document has unsaved edits. Set `edit.backup = "session"`
+to keep only the version from before each editing session instead of one per save. The
+history follows the document's path: if you move or rename a document, its earlier
+versions stay under the old path.
 
 ## Cache
 
@@ -61,7 +78,7 @@ automatically a few seconds after Neovim starts:
 - documents not opened or previewed for 30 days are deleted;
 - sharper renders made while zoomed in are deleted after a day;
 - above 1 GB in total, the least recently used documents go first;
-- edit backups: the newest 5 per document are kept, none older than 90 days.
+- version history: the newest 20 versions per document are kept, none older than 90 days.
 
 Documents on screen are never touched. `:DocviewCleanCache` runs the cleanup now and
 reports what it freed; `:DocviewClearCache` deletes the whole cache.
@@ -95,6 +112,7 @@ Without a plugin manager: `vim.opt.rtp:prepend("~/path/to/docview.nvim")`.
 | Key / command          | Action                                             |
 | ---------------------- | -------------------------------------------------- |
 | `i`                    | Edit the document (`:DocviewEdit`)                 |
+| `gh`                   | Earlier versions (`:DocviewHistory`)               |
 | `<Tab>`                | Switch between pages and text (`:DocviewToggle`)   |
 | `]p` / `[p`            | Next / previous page (takes a count)               |
 | `+` / `-` / `=`        | Zoom in / out / fit to window (page view)          |
@@ -126,17 +144,19 @@ require("docview").setup({
     max_age_days = 30, -- documents not opened for this long
     max_size_mb = 1024, -- beyond this, least recently used documents go first
     zoom_age_days = 1, -- sharper renders made while zoomed in
-    backups_keep = 5, -- edit backups kept per document
+    backups_keep = 20, -- earlier versions kept per document
     backups_max_age_days = 90,
   },
   edit = {
     preview = true, -- real pages in a split while editing, refreshed on save
+    backup = "save", -- keep the replaced version on every save, or "session": once per editing session
   },
   pdf_layout = true, -- pdftotext -layout keeps columns and tables aligned (text view)
   pandoc_args = { "--to=gfm", "--wrap=auto", "--columns=100" },
   timeout = 60000,
   keymaps = { -- false disables one
     edit = "i",
+    history = "gh",
     next_page = "]p",
     prev_page = "[p",
     open_external = "gO",

@@ -1,0 +1,353 @@
+-- Version history for edited documents. Before a save (or a restore) overwrites a
+-- document, the version on disk is copied to
+--   stdpath("data")/docview/backups/<path hash>/<YYYYMMDD-HHMMSS>.<ext>
+-- next to a `source` file naming the document. :DocviewHistory lists the versions in a
+-- picker where each can be previewed, opened, compared with the current version or restored.
+local M = {}
+
+local function notify(msg, level)
+  vim.notify("docview: " .. msg, level or vim.log.levels.INFO)
+end
+
+function M.root()
+  return vim.fn.stdpath("data") .. "/docview/backups"
+end
+
+--- The folder holding the versions of the document at `path`.
+function M.dir(path)
+  return M.root() .. "/" .. vim.fn.sha256(path):sub(1, 12)
+end
+
+local stamp_pattern = "^(%d%d%d%d)(%d%d)(%d%d)%-(%d%d)(%d%d)(%d%d)"
+
+--- The time a backup was made, from its name (a copy may keep the document's own mtime).
+function M.time_of(name)
+  local y, mo, d, h, mi, s = name:match(stamp_pattern)
+  if not y then
+    return nil
+  end
+  return os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = s })
+end
+
+-- Before backups were kept per document they sat in the backups folder as
+-- <name>-<stamp>.<ext>. Move the ones matching this document's name into its folder.
+local function adopt_legacy(path, dir)
+  local root, stem, ext = M.root(), vim.fn.fnamemodify(path, ":t:r"), vim.fn.fnamemodify(path, ":e")
+  if vim.fn.isdirectory(root) == 0 then
+    return
+  end
+  for name, kind in vim.fs.dir(root) do
+    if kind == "file" and name:sub(1, #stem + 1) == stem .. "-" then
+      local rest = name:sub(#stem + 2)
+      local stamp = rest:match("^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%." .. vim.pesc(ext) .. "$")
+      if stamp then
+        vim.fn.mkdir(dir, "p")
+        vim.uv.fs_rename(root .. "/" .. name, ("%s/%s.%s"):format(dir, stamp, ext))
+      end
+    end
+  end
+end
+
+---@class docview.Version
+---@field file string
+---@field time number
+
+--- The versions in one document's history folder, newest first.
+---@return docview.Version[]
+function M.versions_in(dir)
+  local list = {}
+  if vim.fn.isdirectory(dir) == 1 then
+    for name, kind in vim.fs.dir(dir) do
+      local time = kind == "file" and M.time_of(name)
+      if time then
+        -- Saves within the same second are numbered: <stamp>-2.<ext>, <stamp>-3.<ext>, …
+        local n = tonumber(name:match("^%d+%-%d+%-(%d+)%.") or "1")
+        list[#list + 1] = { file = dir .. "/" .. name, time = time, n = n }
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.time ~= b.time then
+      return a.time > b.time
+    end
+    return a.n > b.n
+  end)
+  return list
+end
+
+--- The saved versions of `path`, newest first.
+---@return docview.Version[]
+function M.versions(path)
+  local dir = M.dir(path)
+  adopt_legacy(path, dir)
+  return M.versions_in(dir)
+end
+
+local function read(file)
+  local fd = io.open(file, "rb")
+  if not fd then
+    return nil
+  end
+  local data = fd:read("*a")
+  fd:close()
+  return data
+end
+
+local function same_content(a, b)
+  local sa, sb = vim.uv.fs_stat(a), vim.uv.fs_stat(b)
+  return sa and sb and sa.size == sb.size and read(a) == read(b)
+end
+
+--- Saves the version of `path` currently on disk to its history. Returns the backup's path
+--- (an existing one if the newest backup is identical), or nil and an error.
+function M.backup(path)
+  if not vim.uv.fs_stat(path) then
+    return nil, "file not found"
+  end
+  local dir = M.dir(path)
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ path }, dir .. "/source")
+  local latest = M.versions(path)[1]
+  if latest and same_content(latest.file, path) then
+    return latest.file
+  end
+  local ext, stamp = vim.fn.fnamemodify(path, ":e"), os.date("%Y%m%d-%H%M%S")
+  local file, n = ("%s/%s.%s"):format(dir, stamp, ext), 2
+  while vim.uv.fs_stat(file) do
+    file, n = ("%s/%s-%d.%s"):format(dir, stamp, n, ext), n + 1
+  end
+  local ok, err = vim.uv.fs_copyfile(path, file)
+  if not ok then
+    return nil, err
+  end
+  return file
+end
+
+function M.label(time)
+  local ago, now = "", os.time()
+  local d = now - time
+  if d < 60 then
+    ago = "just now"
+  elseif d < 3600 then
+    ago = ("%d min ago"):format(d / 60)
+  elseif d < 86400 then
+    ago = ("%d h ago"):format(d / 3600)
+  else
+    ago = ("%d days ago"):format(d / 86400)
+  end
+  return os.date("%a %d %b %Y, %H:%M:%S", time), ago
+end
+
+-- Text of a document for comparing versions: Markdown with one line per paragraph, so the
+-- diff lines up by paragraph, or CSV with formulas for spreadsheets.
+local function document_text(file, ext, cb)
+  if ext == "xlsx" then
+    local lines, err = require("docview.edit").csv_lines(file)
+    return cb(lines or { "could not read: " .. tostring(err) })
+  end
+  local from = ({ docx = "docx", odt = "odt", rtf = "rtf" })[ext]
+  if from and vim.fn.executable("pandoc") == 1 then
+    vim.system({ "pandoc", "--from=" .. from, "--to=gfm", "--wrap=none", file }, { text = true }, function(r)
+      vim.schedule(function()
+        cb(r.code == 0 and vim.split(r.stdout, "\n", { plain = true }) or { "pandoc failed: " .. (r.stderr or "") })
+      end)
+    end)
+    return
+  end
+  require("docview").convert_async(file, ext, function(text, conv)
+    cb((require("docview").text_lines(file, ext, text, conv)))
+  end)
+end
+
+--- Opens a tab comparing the text of `version` (left) with the current document (right).
+function M.diff(path, version)
+  local ext, name = vim.fn.fnamemodify(path, ":e"):lower(), vim.fn.fnamemodify(path, ":t")
+  vim.cmd("tabnew")
+  local sides = {}
+  local function side(win, title)
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].bufhidden = "wipe"
+    pcall(vim.api.nvim_buf_set_name, buf, ("docview-diff://%s (%s)"):format(name, title))
+    vim.api.nvim_win_set_buf(win, buf)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "Loading…" })
+    vim.bo[buf].modifiable = false
+    vim.wo[win].wrap = true
+    return { buf = buf, win = win }
+  end
+  local left_win = vim.api.nvim_get_current_win()
+  vim.cmd("rightbelow vsplit")
+  sides[1] = side(left_win, M.label(version.time))
+  sides[2] = side(vim.api.nvim_get_current_win(), "current")
+  local pending = 2
+  for i, file in ipairs({ version.file, path }) do
+    document_text(file, ext, function(lines)
+      local s = sides[i]
+      if not vim.api.nvim_buf_is_valid(s.buf) then
+        return
+      end
+      vim.bo[s.buf].modifiable = true
+      vim.api.nvim_buf_set_lines(s.buf, 0, -1, false, lines)
+      vim.bo[s.buf].modifiable = false
+      vim.bo[s.buf].filetype = ext == "xlsx" and "csv" or "markdown"
+      pending = pending - 1
+      if pending == 0 then
+        for _, x in ipairs(sides) do
+          if vim.api.nvim_win_is_valid(x.win) then
+            vim.api.nvim_win_call(x.win, function()
+              vim.cmd("diffthis")
+            end)
+          end
+        end
+      end
+    end)
+  end
+end
+
+--- Replaces the document with `version`, after saving the current one to the history.
+---@param opts? {confirm?: boolean}
+function M.restore(path, version, opts)
+  opts = opts or {}
+  local name = vim.fn.fnamemodify(path, ":t")
+  local edit = package.loaded["docview.edit"]
+  for buf, s in pairs(edit and edit.sessions or {}) do
+    if s.source == path and vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified then
+      return notify(("%s has unsaved edits; save or discard them first"):format(name), vim.log.levels.WARN)
+    end
+  end
+  if opts.confirm ~= false then
+    local msg = ("Restore %s to the version from %s?\nThe current version is kept in its history."):format(
+      name,
+      M.label(version.time)
+    )
+    if vim.fn.confirm(msg, "&Restore\n&Cancel", 2) ~= 1 then
+      return
+    end
+  end
+  local saved, err = M.backup(path)
+  if not saved then
+    return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
+  end
+  local tmp = ("%s/.%s.docview-restore"):format(vim.fn.fnamemodify(path, ":h"), name)
+  local ok, cerr = vim.uv.fs_copyfile(version.file, tmp)
+  local renamed, rerr = ok and vim.uv.fs_rename(tmp, path)
+  if not renamed then
+    vim.fn.delete(tmp)
+    return notify("not restored: " .. tostring(cerr or rerr), vim.log.levels.ERROR)
+  end
+  -- Show the restored version wherever the document is open (editing ends there).
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local state = vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].docview
+    if state and state.source == path and state.view ~= "preview" then
+      require("docview").render(buf, path)
+    end
+  end
+  notify(("restored %s to the version from %s"):format(name, M.label(version.time)))
+  return true
+end
+
+local function current_document(arg)
+  if arg and arg ~= "" then
+    return vim.fn.fnamemodify(vim.fn.expand(arg), ":p")
+  end
+  local state = vim.b.docview
+  if state and state.source then
+    return state.source
+  end
+  local name = vim.api.nvim_buf_get_name(0)
+  return name ~= "" and name or nil
+end
+
+local function open_version(version)
+  vim.cmd("vsplit " .. vim.fn.fnameescape(version.file))
+end
+
+--- Lists the versions of a document (the current buffer's by default) in a picker.
+function M.pick(arg)
+  local path = current_document(arg)
+  if not path then
+    return notify("no document to show the history of", vim.log.levels.WARN)
+  end
+  local name = vim.fn.fnamemodify(path, ":t")
+  local versions = M.versions(path)
+  if #versions == 0 then
+    return notify(("%s has no saved versions yet (they are made when you save an edit)"):format(name))
+  end
+
+  local ok = pcall(require, "snacks")
+  if not ok or not Snacks.picker then
+    local items = vim.tbl_map(function(v)
+      local when, ago = M.label(v.time)
+      return { version = v, text = ("%s (%s)"):format(when, ago) }
+    end, versions)
+    return vim.ui.select(items, {
+      prompt = "History of " .. name,
+      format_item = function(item)
+        return item.text
+      end,
+    }, function(item)
+      if not item then
+        return
+      end
+      vim.ui.select({ "Open", "Compare with the current version", "Restore" }, { prompt = item.text }, function(choice)
+        if choice == "Open" then
+          open_version(item.version)
+        elseif choice == "Restore" then
+          M.restore(path, item.version)
+        elseif choice then
+          M.diff(path, item.version)
+        end
+      end)
+    end)
+  end
+
+  local items = { { file = path, text = "current version", current = true, preview_title = name .. " · current" } }
+  for _, v in ipairs(versions) do
+    local when, ago = M.label(v.time)
+    items[#items + 1] = { file = v.file, text = when, ago = ago, version = v, preview_title = name .. " · " .. when }
+  end
+  local function with_version(fn)
+    return function(picker, item)
+      if not item or item.current then
+        return notify("pick an earlier version")
+      end
+      picker:close()
+      vim.schedule(function()
+        fn(item.version)
+      end)
+    end
+  end
+  local keys = {
+    ["<c-e>"] = { "docview_compare", mode = { "n", "i" }, desc = "Compare with the current version" },
+    ["<c-o>"] = { "docview_restore", mode = { "n", "i" }, desc = "Restore this version" },
+  }
+  return Snacks.picker({
+    title = ("History of %s   ⏎ open · ^E compare · ^O restore"):format(name),
+    items = items,
+    preview = "file",
+    format = function(item)
+      if item.current then
+        return { { "● current version", "SnacksPickerSpecial" } }
+      end
+      return { { item.text }, { "  " .. item.ago, "SnacksPickerComment" } }
+    end,
+    confirm = function(picker, item)
+      picker:close()
+      if item and not item.current then
+        vim.schedule(function()
+          open_version(item.version)
+        end)
+      end
+    end,
+    actions = {
+      docview_compare = with_version(function(v)
+        M.diff(path, v)
+      end),
+      docview_restore = with_version(function(v)
+        M.restore(path, v)
+      end),
+    },
+    win = { input = { keys = keys }, list = { keys = keys } },
+  })
+end
+
+return M

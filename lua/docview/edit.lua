@@ -1,8 +1,8 @@
 -- Edit mode: turns a document buffer into Markdown (Word, ODT, RTF) or CSV (Excel) and
 -- rebuilds the original file on :w. Word and ODT files are rebuilt with the original as
 -- pandoc's style template, so fonts, heading styles, margins, headers and footers survive.
--- Before the first save of each editing session the original is copied to
--- stdpath("data")/docview/backups.
+-- Before a save overwrites a document, the version on disk goes to its history
+-- (docview.history): on every save, or only the first of a session (config.edit.backup).
 local M = {}
 
 M.formats = {
@@ -235,15 +235,9 @@ local function make_reference(s)
   end
 end
 
-local function backup(s)
-  local dir = vim.fn.stdpath("data") .. "/docview/backups"
-  vim.fn.mkdir(dir, "p")
-  local name = ("%s/%s-%s.%s"):format(dir, vim.fn.fnamemodify(s.source, ":t:r"), os.date("%Y%m%d-%H%M%S"), s.ext)
-  local ok, err = vim.uv.fs_copyfile(s.source, name)
-  if not ok then
-    return nil, err
-  end
-  return name
+--- A spreadsheet as the CSV text edit mode shows (used to compare versions).
+function M.csv_lines(path)
+  return xlsx_to_csv(path)
 end
 
 local function refresh_preview(s)
@@ -292,6 +286,10 @@ function M.save(buf, target)
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local ext = vim.fn.fnamemodify(target, ":e"):lower()
 
+  if target == s.source and not vim.bo[buf].modified then
+    return notify("no changes to save")
+  end
+
   if target ~= s.source and not M.formats[ext] then
     -- `:w notes.md` or `:w data.csv`: write the buffer as it is.
     vim.fn.writefile(lines, target)
@@ -306,14 +304,20 @@ function M.save(buf, target)
     return notify("not saved: " .. (err or "conversion failed"), vim.log.levels.ERROR)
   end
 
-  if target == s.source and not s.backup then
-    local saved, berr = backup(s)
+  -- Keep the version about to be overwritten (also when `:w other.docx` replaces a file).
+  local every = require("docview").config.edit.backup ~= "session"
+  if vim.uv.fs_stat(target) and (target ~= s.source or every or not s.backup) then
+    local saved, berr = require("docview.history").backup(target)
     if not saved then
       vim.fn.delete(tmp)
-      return notify("not saved: could not back up the original: " .. berr, vim.log.levels.ERROR)
+      return notify("not saved: could not keep the previous version: " .. berr, vim.log.levels.ERROR)
     end
-    s.backup = saved
-    notify("original backed up to " .. vim.fn.fnamemodify(saved, ":~"))
+    if target == s.source then
+      if not s.backup then
+        notify("previous version kept in its history (:DocviewHistory)")
+      end
+      s.backup = saved
+    end
   end
 
   local renamed, rerr = vim.uv.fs_rename(tmp, target)
@@ -352,6 +356,9 @@ function M.start(buf)
     return
   end
   local path = state.source
+  if vim.startswith(path, require("docview.history").root() .. "/") then
+    return notify("this is an earlier version; restore it from :DocviewHistory to edit it", vim.log.levels.WARN)
+  end
   local ext = vim.fn.fnamemodify(path, ":e"):lower()
   local fmt = M.formats[ext]
   if not fmt then
@@ -410,7 +417,7 @@ function M.start(buf)
   })
 
   open_preview(s, buf)
-  notify(("editing %s as %s. :w saves it (the original is backed up first), :e returns to the viewer"):format(
+  notify(("editing %s as %s. :w saves it (earlier versions: :DocviewHistory), :e returns to the viewer"):format(
     vim.fn.fnamemodify(path, ":t"),
     fmt.kind == "csv" and "CSV" or "Markdown"
   ))

@@ -13,9 +13,13 @@ local function cache_key(path)
   return stat and (stat.size .. ":" .. stat.mtime.sec .. ":" .. stat.mtime.nsec) or ""
 end
 
+local function title(ctx, path)
+  return ctx.item.preview_title or vim.fn.fnamemodify(path, ":t")
+end
+
 local function set_text(ctx, path, lines, ft)
   ctx.preview:reset()
-  ctx.preview:set_title(vim.fn.fnamemodify(path, ":t"))
+  ctx.preview:set_title(title(ctx, path))
   ctx.preview:set_lines(lines)
   ctx.preview:highlight({ ft = ft })
 end
@@ -40,7 +44,7 @@ end
 
 local function show_pages(ctx, path, ext)
   local buf = ctx.preview:scratch()
-  ctx.preview:set_title(vim.fn.fnamemodify(path, ":t"))
+  ctx.preview:set_title(title(ctx, path))
   require("docview.pages").show(buf, path, function()
     if ctx.preview.item == ctx.item and ctx.preview.win:valid() then
       show_text(ctx, path, ext)

@@ -37,17 +37,22 @@ M.config = {
     max_size_mb = 1024,
     -- Sharper renders made while zoomed in.
     zoom_age_days = 1,
-    -- Edit backups: the newest few per document, none older than the age limit.
-    backups_keep = 5,
+    -- Earlier versions of edited documents: the newest few per document, none older
+    -- than the age limit.
+    backups_keep = 20,
     backups_max_age_days = 90,
   },
   edit = {
     -- Show the real pages in a split while editing, refreshed on every save.
     preview = true,
+    -- Keep the previous version in the history on every save ("save"), or only on the
+    -- first save of each editing session ("session").
+    backup = "save",
   },
   -- Buffer-local keymaps; set any to false to disable it.
   keymaps = {
     edit = "i",
+    history = "gh",
     next_page = "]p",
     prev_page = "[p",
     open_external = "gO",
@@ -303,6 +308,9 @@ function M.set_keymaps(buf, skip)
   map(km.edit, function()
     require("docview.edit").start(buf)
   end, "Edit document")
+  map(km.history, function()
+    require("docview.history").pick()
+  end, "Earlier versions")
   -- Page headers look the same in both views; in the page view they are centred.
   local page_pattern = [[^\s*── Page \d\+ of \d\+ ──]]
   map(km.next_page, function()
