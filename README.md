@@ -12,9 +12,12 @@ never modifies the file (`:w` is refused); press `i` to edit Word, ODT, RTF and 
 Each page is rendered to an image and drawn with [snacks.nvim](https://github.com/folke/snacks.nvim)'s
 image support, scrolling line by line like any buffer.
 
-- PDFs need [Ghostscript](https://ghostscript.com): `brew install ghostscript`
+- PDFs need [Ghostscript](https://ghostscript.com).
 - Word, PowerPoint, Excel, OpenDocument and RTF files are first converted to PDF by
-  LibreOffice, which runs invisibly in the background: `brew install --cask libreoffice`
+  [LibreOffice](https://www.libreoffice.org), which runs invisibly in the background.
+- EPUB books have no fixed pages, so they always open as text.
+
+See [Requirements](#requirements) for the install commands.
 
 Converted PDFs and page images are cached (by path, size and modification time), so a
 document is only converted once; reopening it is instant. The first pages appear while
@@ -47,7 +50,7 @@ on every save. `:e` returns to the viewer.
 
 `:w notes.md` or `:w data.csv` writes the Markdown/CSV itself; `:w copy.docx` saves a converted copy.
 
-Editing Word, ODT and RTF needs [pandoc](https://pandoc.org): `brew install pandoc`.
+Editing Word, ODT and RTF needs [pandoc](https://pandoc.org); editing spreadsheets needs `zip` and `unzip`.
 
 ## Version history
 
@@ -94,8 +97,26 @@ reports what it freed; `:DocviewClearCache` deletes the whole cache.
 | `.epub`             | `pandoc`                                            |
 | `.pptx` `.xlsx`     | built-in reader (needs only `unzip`)                |
 
-On macOS everything except `.epub` works with no installs; `brew install pandoc poppler`
-gives Markdown output for Word documents and layout-preserving PDF text.
+On macOS everything except `.epub` works with no installs; pandoc and poppler give
+Markdown output for Word documents and layout-preserving PDF text.
+
+## Requirements
+
+Neovim 0.10 or newer, and for the page view [snacks.nvim](https://github.com/folke/snacks.nvim)
+in kitty, Ghostty or WezTerm. Everything else is optional: missing tools make documents
+open as text, and `:checkhealth docview` (or the message in the document) says what to
+install on your system.
+
+| System          | Everything                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| macOS           | `brew install ghostscript pandoc poppler && brew install --cask libreoffice`                 |
+| Debian / Ubuntu | `sudo apt install ghostscript libreoffice pandoc poppler-utils antiword zip unzip`         |
+| Fedora          | `sudo dnf install ghostscript libreoffice pandoc poppler-utils antiword zip unzip`         |
+| Arch            | `sudo pacman -S ghostscript libreoffice-fresh pandoc-cli poppler zip unzip`                |
+
+On Linux, LibreOffice from Snap may fail to convert documents, because Snap apps can't
+write to the hidden cache folder docview uses; the distribution's own package works.
+Windows isn't supported yet.
 
 ## Install
 
@@ -152,7 +173,7 @@ require("docview").setup({
     backup = "save", -- keep the replaced version on every save, or "session": once per editing session
   },
   pdf_layout = true, -- pdftotext -layout keeps columns and tables aligned (text view)
-  pandoc_args = { "--to=gfm", "--wrap=auto", "--columns=100" },
+  pandoc_args = { "--to=gfm-raw_html", "--wrap=auto", "--columns=100" },
   timeout = 60000,
   keymaps = { -- false disables one
     edit = "i",

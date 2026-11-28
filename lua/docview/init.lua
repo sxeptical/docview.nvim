@@ -5,7 +5,8 @@ M.config = {
   extensions = { "pdf", "docx", "doc", "odt", "rtf", "epub", "pptx", "xlsx" },
   -- Keep the page layout of PDFs (columns, tables) when pdftotext is available.
   pdf_layout = true,
-  pandoc_args = { "--to=gfm", "--wrap=auto", "--columns=100" },
+  -- Without raw_html, pandoc leaves out the <span>/<div> wrappers some formats come with.
+  pandoc_args = { "--to=gfm-raw_html", "--wrap=auto", "--columns=100" },
   -- Milliseconds before a converter is given up on.
   timeout = 60000,
   -- "pages" shows the real pages as images (kitty, Ghostty or WezTerm with snacks.nvim);
@@ -84,7 +85,7 @@ end
 
 local function builtin(name)
   return {
-    name = "builtin " .. name .. " reader",
+    name = "built-in " .. name .. " reader (needs unzip)",
     ft = "markdown",
     available = function()
       return has("unzip")
@@ -124,6 +125,7 @@ end
 local textutil = command("textutil", function(path)
   return { "-convert", "txt", "-encoding", "UTF-8", "-stdout", path }
 end)
+textutil.mac_only = true
 
 -- macOS ships PDFKit, reachable from JavaScript for Automation, so PDFs work with no installs.
 local pdfkit_script = [[
@@ -143,6 +145,7 @@ function run(argv) {
 
 local pdfkit = {
   name = "macOS PDFKit",
+  mac_only = true,
   ft = "text",
   available = function()
     return vim.fn.has("mac") == 1 and has("osascript")
@@ -170,11 +173,13 @@ M.converters = {
   docx = { pandoc("docx"), textutil, builtin("docx") },
   doc = {
     textutil,
+    -- Both write in the system's legacy encoding unless told otherwise (Latin-1 in a
+    -- plain C locale, common on servers), so ask for UTF-8.
     command("antiword", function(path)
-      return { path }
+      return { "-m", "UTF-8.txt", path }
     end),
     command("catdoc", function(path)
-      return { path }
+      return { "-d", "utf-8", path }
     end),
   },
   odt = { pandoc("odt"), textutil },
@@ -184,13 +189,16 @@ M.converters = {
   xlsx = { builtin("xlsx") },
 }
 
+-- The tool to install when no text converter for a format works.
 local install_hints = {
-  pdf = "brew install poppler",
-  epub = "brew install pandoc",
-  doc = "brew install antiword",
-  odt = "brew install pandoc",
-  rtf = "brew install pandoc",
-  docx = "brew install pandoc",
+  pdf = "poppler",
+  epub = "pandoc",
+  doc = "antiword",
+  odt = "pandoc",
+  rtf = "pandoc",
+  docx = "pandoc",
+  pptx = "zip",
+  xlsx = "zip",
 }
 
 local function paginate(text)
@@ -208,6 +216,11 @@ local function paginate(text)
     out[#out + 1] = ""
   end
   return table.concat(out, "\n")
+end
+
+--- What to install for a text view of `ext` files, e.g. "sudo apt install pandoc".
+function M.install_hint(ext)
+  return install_hints[ext] and require("docview.install").hint(install_hints[ext])
 end
 
 function M.convert(path, ext)
@@ -288,7 +301,7 @@ function M.text_lines(path, ext, text, conv)
     end
   end
   if install_hints[ext] then
-    vim.list_extend(lines, { "", "Try: " .. install_hints[ext] })
+    vim.list_extend(lines, { "", "Try: " .. require("docview.install").hint(install_hints[ext]) })
   end
   lines[#lines + 1] = "Press gO (or run :DocviewOpen) to open it in its default application."
   return lines, "text"
@@ -450,12 +463,13 @@ function M.open_external()
     vim.notify(("docview: could not open %s: %s"):format(name, msg), vim.log.levels.ERROR)
   end
   vim.notify(("docview: opening %s in its default app…"):format(name))
-  if vim.fn.has("mac") == 1 then
-    -- vim.ui.open drops the opener's errors, so run `open` directly and report them.
-    local ok, err = pcall(vim.system, { "open", path }, { text = true }, function(r)
+  local opener = vim.fn.has("mac") == 1 and "open" or (vim.fn.executable("xdg-open") == 1 and "xdg-open")
+  if opener then
+    -- vim.ui.open drops the opener's errors, so run it directly and report them.
+    local ok, err = pcall(vim.system, { opener, path }, { text = true }, function(r)
       if r.code ~= 0 then
         vim.schedule(function()
-          failed(vim.trim(r.stderr or "") ~= "" and vim.trim(r.stderr) or ("open exited with code " .. r.code))
+          failed(vim.trim(r.stderr or "") ~= "" and vim.trim(r.stderr) or (opener .. " exited with code " .. r.code))
         end)
       end
     end)

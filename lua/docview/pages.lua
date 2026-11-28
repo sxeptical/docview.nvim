@@ -31,13 +31,16 @@ local function config()
   return require("docview").config.pages
 end
 
-local function soffice()
-  for _, bin in ipairs({ "soffice", "/Applications/LibreOffice.app/Contents/MacOS/soffice" }) do
+--- The LibreOffice command, if installed: `soffice` (most installs), `libreoffice` (some
+--- Linux packages), or the macOS app when it isn't on PATH.
+function M.soffice()
+  for _, bin in ipairs({ "soffice", "libreoffice", "/Applications/LibreOffice.app/Contents/MacOS/soffice" }) do
     if vim.fn.executable(bin) == 1 then
       return bin
     end
   end
 end
+local soffice = M.soffice
 
 --- Whether pages can be shown for this file; the second value explains why not.
 function M.available(path)
@@ -48,11 +51,15 @@ function M.available(path)
   if not Snacks.image.supports_terminal() or not Snacks.image.terminal.env().placeholders then
     return false, "this terminal cannot show images (needs kitty, Ghostty or WezTerm)"
   end
+  if vim.fn.fnamemodify(path, ":e"):lower() == "epub" then
+    -- E-books reflow to the screen and have no fixed pages; LibreOffice can't open them.
+    return false, "EPUB books have no fixed pages"
+  end
   if vim.fn.executable("gs") == 0 then
-    return false, "Ghostscript is not installed (brew install ghostscript)"
+    return false, "Ghostscript is not installed (" .. require("docview.install").hint("ghostscript") .. ")"
   end
   if vim.fn.fnamemodify(path, ":e"):lower() ~= "pdf" and not soffice() then
-    return false, "LibreOffice is not installed (brew install --cask libreoffice)"
+    return false, "LibreOffice is not installed (" .. require("docview.install").hint("libreoffice") .. ")"
   end
   return true
 end

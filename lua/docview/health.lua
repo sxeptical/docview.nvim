@@ -1,5 +1,9 @@
 local M = {}
 
+local function hint(tool)
+  return require("docview.install").hint(tool)
+end
+
 local function check_pages()
   vim.health.start("docview: page view")
   local ok = pcall(require, "snacks")
@@ -13,14 +17,12 @@ local function check_pages()
   if vim.fn.executable("gs") == 1 then
     vim.health.ok("Ghostscript renders pages")
   else
-    vim.health.warn("Ghostscript not found (brew install ghostscript)")
+    vim.health.warn("Ghostscript not found (" .. hint("ghostscript") .. ")")
   end
-  local soffice = vim.fn.executable("soffice") == 1
-    or vim.fn.executable("/Applications/LibreOffice.app/Contents/MacOS/soffice") == 1
-  if soffice then
+  if require("docview.pages").soffice() then
     vim.health.ok("LibreOffice converts Word, PowerPoint and Excel files to pages")
   else
-    vim.health.warn("LibreOffice not found; only PDFs get a page view (brew install --cask libreoffice)")
+    vim.health.warn("LibreOffice not found; only PDFs get a page view (" .. hint("libreoffice") .. ")")
   end
 end
 
@@ -33,19 +35,21 @@ function M.check()
   if vim.fn.executable("pandoc") == 1 then
     vim.health.ok("pandoc edits .docx, .odt and .rtf as Markdown")
   else
-    vim.health.warn("pandoc not found; Word, ODT and RTF files can't be edited (brew install pandoc)")
+    vim.health.warn("pandoc not found; Word, ODT and RTF files can't be edited (" .. hint("pandoc") .. ")")
   end
   if vim.fn.executable("zip") == 1 and vim.fn.executable("unzip") == 1 then
     vim.health.ok("zip/unzip edit .xlsx as CSV")
   else
-    vim.health.warn("zip/unzip not found; spreadsheets can't be edited")
+    vim.health.warn("zip/unzip not found; spreadsheets can't be edited (" .. hint("zip") .. ")")
   end
 
   vim.health.start("docview: text view")
   for _, ext in ipairs(docview.config.extensions) do
     local available, missing = {}, {}
     for _, conv in ipairs(docview.converters[ext] or {}) do
-      table.insert(conv.available() and available or missing, conv.name)
+      if not conv.mac_only or vim.fn.has("mac") == 1 then
+        table.insert(conv.available() and available or missing, conv.name)
+      end
     end
     if #available > 0 then
       local msg = ("." .. ext .. ": using %s"):format(available[1])
@@ -54,7 +58,11 @@ function M.check()
       end
       vim.health.ok(msg)
     else
-      vim.health.warn(("." .. ext .. ": no converter available (install one of: %s)"):format(table.concat(missing, ", ")))
+      local how = docview.install_hint(ext)
+      vim.health.warn(("." .. ext .. ": no converter available (one of: %s)%s"):format(
+        table.concat(missing, ", "),
+        how and ("; " .. how) or ""
+      ))
     end
   end
 end

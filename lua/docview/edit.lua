@@ -367,7 +367,7 @@ function M.start(buf)
     return notify(("can't edit .%s files (editable: .%s)"):format(ext, table.concat(list, ", .")), vim.log.levels.WARN)
   end
   if fmt.kind == "pandoc" and vim.fn.executable("pandoc") == 0 then
-    return notify("editing needs pandoc (brew install pandoc)", vim.log.levels.WARN)
+    return notify("editing needs pandoc (" .. require("docview.install").hint("pandoc") .. ")", vim.log.levels.WARN)
   end
   if fmt.kind == "csv" and (vim.fn.executable("unzip") == 0 or vim.fn.executable("zip") == 0) then
     return notify("editing spreadsheets needs zip and unzip", vim.log.levels.WARN)
