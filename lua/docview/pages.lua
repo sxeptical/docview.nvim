@@ -31,10 +31,23 @@ local function config()
   return require("docview").config.pages
 end
 
+local function version_of(dir)
+  local major, minor = dir:match("libreoffice(%d+)%.(%d+)")
+  return (tonumber(major) or 0) * 1000 + (tonumber(minor) or 0)
+end
+
 --- The LibreOffice command, if installed: `soffice` (most installs), `libreoffice` (some
---- Linux packages), or the macOS app when it isn't on PATH.
+--- Linux packages), the packages from libreoffice.org (/opt/libreofficeX.Y, which only
+--- put a versioned `libreofficeX.Y` on PATH; the newest wins), or the macOS app.
 function M.soffice()
-  for _, bin in ipairs({ "soffice", "libreoffice", "/Applications/LibreOffice.app/Contents/MacOS/soffice" }) do
+  local candidates = { "soffice", "libreoffice" }
+  local opt = vim.fn.glob("/opt/libreoffice*/program/soffice", false, true)
+  table.sort(opt, function(a, b)
+    return version_of(a) > version_of(b)
+  end)
+  vim.list_extend(candidates, opt)
+  candidates[#candidates + 1] = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+  for _, bin in ipairs(candidates) do
     if vim.fn.executable(bin) == 1 then
       return bin
     end
@@ -169,10 +182,14 @@ local function next_conversion()
         vim.uv.fs_rename(produced, job.out)
         job.cb(job.out)
       else
+        -- Keep the actual error: drop font-cache and Java warnings, and a crash's stack trace.
         local lines = vim.tbl_filter(function(l)
-          return not l:find("^Fontconfig")
+          return not l:find("^Fontconfig") and not l:find("javaldx")
         end, vim.split(err, "\n"))
-        local detail = vim.trim(table.concat(lines, " "))
+        local detail = vim.trim((table.concat(lines, " "):gsub("%s*Stack:.*$", "")))
+        if #detail > 160 then
+          detail = detail:sub(1, 157) .. "…"
+        end
         job.cb(nil, "LibreOffice could not convert the file" .. (detail ~= "" and (": " .. detail) or ""))
       end
       next_conversion()

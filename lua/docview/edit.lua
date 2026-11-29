@@ -169,7 +169,8 @@ local function to_text(s)
     "--from=" .. s.fmt.from,
     "--to=markdown-multiline_tables-simple_tables",
     "--wrap=none",
-    "--markdown-headings=atx",
+    -- `#` headings; pandoc before 2.11.2 (e.g. Ubuntu 22.04's 2.9) spells it --atx-headers.
+    require("docview.install").pandoc_at_least(2, 11, 2) and "--markdown-headings=atx" or "--atx-headers",
     "--extract-media=.",
     s.source,
   }, s.dir)
@@ -379,6 +380,7 @@ function M.start(buf)
   end
   local lines, err = to_text(s)
   if not lines then
+    err = require("docview.install").pandoc_too_old(err) or err
     return notify("could not open for editing: " .. err, vim.log.levels.ERROR)
   end
 

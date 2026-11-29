@@ -155,6 +155,25 @@ local pdfkit = {
   end,
 }
 
+-- Last resort for word-processor files: LibreOffice prints a document's text with --cat.
+-- It has its own profile so it never collides with page conversions, and runs one at a
+-- time (a second LibreOffice on the same profile hands its work to the first and returns
+-- nothing).
+local libreoffice_text = {
+  name = "LibreOffice",
+  ft = "text",
+  exclusive = true,
+  available = function()
+    return require("docview.pages").soffice() ~= nil
+  end,
+  -- --cat writes in the locale's encoding, which is Latin-1 in a plain C locale.
+  env = { LC_ALL = vim.fn.has("mac") == 1 and "en_US.UTF-8" or "C.UTF-8" },
+  argv = function(path)
+    local profile = vim.uri_from_fname(vim.fn.stdpath("data") .. "/docview/libreoffice-text-profile")
+    return { require("docview.pages").soffice(), "-env:UserInstallation=" .. profile, "--headless", "--norestore", "--cat", path }
+  end,
+}
+
 -- Converters per extension, tried in order until one is available and succeeds.
 M.converters = {
   pdf = {
@@ -170,7 +189,7 @@ M.converters = {
     end),
     pdfkit,
   },
-  docx = { pandoc("docx"), textutil, builtin("docx") },
+  docx = { pandoc("docx"), textutil, builtin("docx"), libreoffice_text },
   doc = {
     textutil,
     -- Both write in the system's legacy encoding unless told otherwise (Latin-1 in a
@@ -181,9 +200,10 @@ M.converters = {
     command("catdoc", function(path)
       return { "-d", "utf-8", path }
     end),
+    libreoffice_text,
   },
-  odt = { pandoc("odt"), textutil },
-  rtf = { pandoc("rtf"), textutil },
+  odt = { pandoc("odt"), textutil, libreoffice_text },
+  rtf = { pandoc("rtf"), textutil, libreoffice_text },
   epub = { pandoc("epub") },
   pptx = { builtin("pptx") },
   xlsx = { builtin("xlsx") },
@@ -193,7 +213,7 @@ M.converters = {
 local install_hints = {
   pdf = "poppler",
   epub = "pandoc",
-  doc = "antiword",
+  doc = { "antiword", "libreoffice" },
   odt = "pandoc",
   rtf = "pandoc",
   docx = "pandoc",
@@ -220,7 +240,8 @@ end
 
 --- What to install for a text view of `ext` files, e.g. "sudo apt install pandoc".
 function M.install_hint(ext)
-  return install_hints[ext] and require("docview.install").hint(install_hints[ext])
+  local install = require("docview.install")
+  return install_hints[ext] and install.hint(install.pick(install_hints[ext]))
 end
 
 function M.convert(path, ext)
@@ -237,6 +258,24 @@ function M.convert(path, ext)
     end
   end
   return nil, tried
+end
+
+-- Converters marked `exclusive` run one at a time; the rest wait here.
+local exclusive_queue, exclusive_busy = {}, false
+
+local function run_exclusive(start)
+  if exclusive_busy then
+    exclusive_queue[#exclusive_queue + 1] = start
+    return
+  end
+  exclusive_busy = true
+  start(function()
+    exclusive_busy = false
+    local nxt = table.remove(exclusive_queue, 1)
+    if nxt then
+      run_exclusive(nxt)
+    end
+  end)
 end
 
 --- Like `M.convert`, but runs external converters in the background so the editor never
@@ -263,17 +302,27 @@ function M.convert_async(path, ext, cb)
       end
       return fail(ok and err or text)
     end
-    local ok, err = pcall(vim.system, conv.argv(path), { text = true, timeout = M.config.timeout }, function(r)
-      vim.schedule(function()
-        if r.code == 0 then
-          return cb(r.stdout, conv)
-        end
-        local msg = vim.trim(r.stderr or "")
-        fail(msg ~= "" and msg or ("exited with code " .. r.code))
+    local function start(done)
+      local opts = { text = true, timeout = M.config.timeout, env = conv.env }
+      local ok, err = pcall(vim.system, conv.argv(path), opts, function(r)
+        vim.schedule(function()
+          done()
+          if r.code == 0 and (not conv.exclusive or vim.trim(r.stdout or "") ~= "") then
+            return cb(r.stdout, conv)
+          end
+          local msg = vim.trim(r.stderr or "")
+          fail(msg ~= "" and msg or ("exited with code " .. r.code))
+        end)
       end)
-    end)
-    if not ok then
-      fail(err)
+      if not ok then
+        done()
+        fail(err)
+      end
+    end
+    if conv.exclusive then
+      run_exclusive(start)
+    else
+      start(function() end)
     end
   end
   try(1)
@@ -282,7 +331,8 @@ end
 --- Turns converter output (or failure) into buffer lines and a filetype.
 function M.text_lines(path, ext, text, conv)
   if text then
-    text = text:gsub("\r\n?", "\n")
+    -- Drop a UTF-8 byte-order mark (LibreOffice writes one) and Windows line endings.
+    text = text:gsub("^\239\187\191", ""):gsub("\r\n?", "\n")
     if ext == "pdf" then
       text = paginate(text)
     end
@@ -297,11 +347,13 @@ function M.text_lines(path, ext, text, conv)
     lines[#lines + 1] = "No converter for ." .. ext .. " is installed."
   else
     for _, err in ipairs(conv) do
-      vim.list_extend(lines, vim.split(err, "\n", { plain = true }))
+      vim.list_extend(lines, vim.split(require("docview.install").pandoc_too_old(err) or err, "\n", { plain = true }))
     end
   end
-  if install_hints[ext] then
-    vim.list_extend(lines, { "", "Try: " .. require("docview.install").hint(install_hints[ext]) })
+  -- Only suggest installing a tool that is missing; an installed one failed for a reason above.
+  local tool = install_hints[ext] and require("docview.install").pick(install_hints[ext])
+  if tool and not require("docview.install").installed(tool) then
+    vim.list_extend(lines, { "", "Try: " .. require("docview.install").hint(tool) })
   end
   lines[#lines + 1] = "Press gO (or run :DocviewOpen) to open it in its default application."
   return lines, "text"

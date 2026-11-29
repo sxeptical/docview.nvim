@@ -111,8 +111,22 @@ install on your system.
 | --------------- | ------------------------------------------------------------------------------------------ |
 | macOS           | `brew install ghostscript pandoc poppler && brew install --cask libreoffice`                 |
 | Debian / Ubuntu | `sudo apt install ghostscript libreoffice pandoc poppler-utils antiword zip unzip`         |
-| Fedora          | `sudo dnf install ghostscript libreoffice pandoc poppler-utils antiword zip unzip`         |
-| Arch            | `sudo pacman -S ghostscript libreoffice-fresh pandoc-cli poppler zip unzip`                |
+| Fedora          | `sudo dnf install ghostscript libreoffice pandoc-cli poppler-utils antiword zip unzip`     |
+| Arch            | `sudo pacman -S ghostscript libreoffice-fresh pandoc-cli poppler antiword zip unzip`       |
+| openSUSE        | `sudo zypper install ghostscript libreoffice pandoc-cli poppler-tools zip unzip`           |
+
+LibreOffice is found as `soffice` or `libreoffice`, or under `/opt/libreofficeX.Y` when
+installed from libreoffice.org (the newest version wins). When pandoc, antiword or catdoc
+are missing or can't read a file, LibreOffice also supplies the text of Word, ODT and RTF
+documents.
+
+Tested on Debian 13 and Ubuntu 22.04. Older distributions work with some limits:
+
+- pandoc before 2.14.2 (Ubuntu 22.04 has 2.9) can't read RTF, so RTF text comes from
+  LibreOffice and RTF files can't be edited; a newer pandoc from
+  [pandoc.org](https://pandoc.org/installing.html) fixes both.
+- LibreOffice 7.3 (Ubuntu 22.04) crashed converting PowerPoint files to pages on ARM in
+  testing; those open as text instead.
 
 On Linux, LibreOffice from Snap may fail to convert documents, because Snap apps can't
 write to the hidden cache folder docview uses; the distribution's own package works.
