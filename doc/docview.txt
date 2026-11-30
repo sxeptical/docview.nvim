@@ -74,6 +74,11 @@ it. |:w| saves back to the original file, with the real pages in a split on
 the right that refresh on every save. |:e| returns to the viewer (|:e!| drops
 unsaved edits).
 
+Editing starts where you were reading: the cursor goes to the text that was at
+the viewer's cursor (in the page view, the text of that page, found in the
+Markdown or CSV), and the split opens on the same page. When that text can't
+be found, the cursor goes the same share of the way through the document.
+
   Format       Edited as  Kept on save
   .docx .odt   Markdown   Text, headings, lists, bold/italic, links, tables,
                           images, footnotes; fonts, heading styles, margins,

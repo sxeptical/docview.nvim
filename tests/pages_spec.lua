@@ -102,3 +102,16 @@ test("a resize during a scroll still redraws the pages", function()
   pages.draw, pages.sync = draw, sync
   eq({ "draw" }, calls)
 end)
+
+test("page_text reads one page of a PDF", function()
+  skip_unless("gs")
+  local out = tempdir() .. "/text.pdf"
+  local ps = "/Helvetica findfont 14 scalefont setfont "
+    .. "72 700 moveto (First page words) show showpage "
+    .. "72 700 moveto (Second page words) show showpage"
+  local r = vim.system({ "gs", "-q", "-dSAFER", "-sDEVICE=pdfwrite", "-o", out, "-c", ps }):wait()
+  assert(r.code == 0, r.stderr)
+  local text = table.concat(pages.page_text(out, 2) or {}, "\n")
+  truthy(text:find("Second page words", 1, true), text)
+  truthy(not text:find("First", 1, true), text)
+end)

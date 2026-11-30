@@ -18,6 +18,7 @@ local M = {}
 ---@field dirty_from? number first buffer line replaced since the last sync
 ---@field sharpening table<string, boolean> sharper renders started, as "page@dpi"
 ---@field zoom number
+---@field target_page? number page to show first, kept in view until the pages above it are drawn
 ---@field status? string
 ---@field closed? boolean
 ---@field jobs table<vim.SystemObj, boolean> Ghostscript processes still rendering
@@ -548,7 +549,7 @@ function M.draw(buf)
   local pos = st.count and next(st.layout) and current_position(buf, st)
   st.layout = {}
 
-  local lines = {}
+  local lines, headers = {}, {}
   if not st.count then
     lines = { "  " .. (st.status or "Rendering pages…") }
   else
@@ -586,6 +587,7 @@ function M.draw(buf)
       local pad = string.rep(" ", offset)
       local title = header_fmt:format(i, st.count)
       local header = #lines + 1
+      headers[i] = header
       lines[#lines + 1] = string.rep(" ", math.max(0, math.floor((avail - vim.fn.strdisplaywidth(title)) / 2))) .. title
       if h then
         for _ = 1, h do
@@ -615,7 +617,27 @@ function M.draw(buf)
   if win then
     set_window_options(win, true)
   end
-  restore_position(buf, st, pos)
+  if st.target_page and st.count then
+    if win then
+      local page = math.min(st.target_page, st.count)
+      vim.api.nvim_win_call(win, function()
+        vim.fn.winrestview({ topline = headers[page], lnum = headers[page], col = 0 })
+      end)
+      -- Pages above it still growing from a placeholder to their height would push it down.
+      local settled = true
+      for i = 1, page - 1 do
+        if st.rendered[i] == nil then
+          settled = false
+          break
+        end
+      end
+      if settled then
+        st.target_page = nil
+      end
+    end
+  else
+    restore_position(buf, st, pos)
+  end
   M.sync(buf)
 end
 
@@ -634,14 +656,18 @@ local function request_draw(buf, st)
 end
 
 local function render_all(buf, st)
-  local todo = {}
+  -- From the page shown first on, then the ones above it.
+  local todo, above = {}, {}
   for i = 1, st.count do
     if exists(page_png(st, i)) then
       st.rendered[i] = true
+    elseif i < (st.target_page or 1) then
+      above[#above + 1] = i
     else
       todo[#todo + 1] = i
     end
   end
+  vim.list_extend(todo, above)
   -- The first pages missing (the ones in view) get a job each so they appear as soon as
   -- possible; the rest are batched. Jobs run on several Ghostscript processes at once.
   local jobs, k = {}, 1
@@ -682,8 +708,9 @@ local function render_all(buf, st)
   start()
 end
 
---- Shows `path` as page images in `buf`. `on_fail(reason)` is called if that is not possible.
-function M.show(buf, path, on_fail)
+--- Shows `path` as page images in `buf`, from page `page` (default 1). `on_fail(reason)` is
+--- called if that is not possible.
+function M.show(buf, path, on_fail, page)
   M.stop(buf)
   local dir, err = cache_dir(path)
   if not dir then
@@ -699,6 +726,7 @@ function M.show(buf, path, on_fail)
     sharpening = {},
     jobs = {},
     zoom = 1,
+    target_page = page and page > 1 and page or nil,
     status = "Rendering pages…",
   }
   if vim.fn.fnamemodify(path, ":e"):lower() ~= "pdf" and not exists(st.dir .. "/document.pdf") then
@@ -755,6 +783,25 @@ function M.show(buf, path, on_fail)
       close_placements(st)
     end,
   })
+end
+
+--- The text of page `n` of `pdf` as lines: from pdftotext when installed, else from
+--- Ghostscript. Waits for it (a few seconds at most); nil when neither could read it.
+function M.page_text(pdf, n)
+  local cmds = {}
+  if vim.fn.executable("pdftotext") == 1 then
+    cmds[1] = { "pdftotext", "-enc", "UTF-8", "-f", tostring(n), "-l", tostring(n), pdf, "-" }
+  end
+  cmds[#cmds + 1] = { "gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite", "-dFirstPage=" .. n, "-dLastPage=" .. n, "-o", "-", pdf }
+  for _, cmd in ipairs(cmds) do
+    local ok, obj = pcall(vim.system, cmd, { text = true })
+    if ok then
+      local r = obj:wait(math.min(timeout(), 5000))
+      if r.code == 0 and vim.trim(r.stdout or "") ~= "" then
+        return vim.split(r.stdout:gsub("\r\n?", "\n"), "\n", { plain = true })
+      end
+    end
+  end
 end
 
 --- Converts `path` to PDF if needed, then calls `cb(ready)`; `ready` is true when it was

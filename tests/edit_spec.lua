@@ -137,3 +137,37 @@ test("editing a .docx without zip keeps the styles and warns", function()
   truthy(vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]:find("Title", 1, true))
   edit.stop(buf)
 end)
+
+test("locate finds the viewer's text despite markup, wrapping and curly quotes", function()
+  local md = {
+    "# Intro",
+    "",
+    "Some **opening** words that say very little.",
+    "",
+    "| Name | Value |",
+    "|------|-------|",
+    "| Alpha widget | 42 |",
+    "",
+    "It's the paragraph we were reading on page eight, which runs on for a while.",
+  }
+  -- As pdftotext gives it: wrapped, curly apostrophe, table cells spaced out.
+  local where = { anchors = { "It’s the paragraph we were reading on", "page eight, which runs on" }, ratio = 0 }
+  eq(9, edit.locate(md, where))
+  eq(7, edit.locate(md, { anchors = { "Alpha widget   42" }, ratio = 0 }))
+end)
+
+test("locate prefers a unique anchor, then the occurrence nearest the position", function()
+  local md = { "repeated heading text", "x", "unique line of text here", "x", "repeated heading text" }
+  eq(3, edit.locate(md, { anchors = { "repeated heading text", "unique line of text here" }, ratio = 0 }))
+  eq(5, edit.locate(md, { anchors = { "repeated heading text" }, ratio = 0.9 }))
+  eq(1, edit.locate(md, { anchors = { "repeated heading text" }, ratio = 0 }))
+end)
+
+test("locate falls back to the same share of the document", function()
+  local md = {}
+  for i = 1, 100 do
+    md[i] = "line " .. i
+  end
+  eq(41, edit.locate(md, { anchors = { "nothing like this anywhere" }, ratio = 0.4 }))
+  eq(100, edit.locate(md, { anchors = {}, ratio = 1 }))
+end)

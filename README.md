@@ -43,6 +43,10 @@ saves back to the original file, with the real pages in a split on the right tha
 on every save. `:e` returns to the viewer (`:e!` drops unsaved edits); `:DocviewToggle` and
 `:DocviewReload` are refused while editing, so they can't discard edits.
 
+Editing starts where you were reading: press `i` on page 8 and the cursor lands on that
+page's text in the Markdown (found by matching the page's text), with the split showing
+page 8.
+
 | Format                   | Edited as | Kept on save                                                                 | Lost on save                                                                                   |
 | ------------------------ | --------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `.docx` `.odt`           | Markdown  | Text, headings, lists, bold/italic, links, tables, images, footnotes; fonts, heading styles, margins, headers and footers (the original is the style template) | Comments, tracked changes, text boxes, columns, formatting applied by hand to single words |

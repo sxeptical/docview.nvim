@@ -258,10 +258,137 @@ function M.csv_lines(path)
   return xlsx_to_csv(path)
 end
 
-local function refresh_preview(s)
+local page_header = "── Page (%d+) of (%d+) ──"
+
+-- The page `lnum` of a viewer buffer is on, from the header above it (both views have
+-- them, the text view only for PDFs): the page, the page count, and how far down the page
+-- `lnum` is (0–1).
+local function page_at(buf, lnum)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  for i = math.min(lnum, #lines), 1, -1 do
+    local page, count = lines[i]:match(page_header)
+    if page then
+      local next_header = #lines + 1
+      for j = lnum + 1, #lines do
+        if lines[j]:match(page_header) then
+          next_header = j
+          break
+        end
+      end
+      return tonumber(page), tonumber(count), (lnum - i) / math.max(1, next_header - i)
+    end
+  end
+end
+
+-- What the viewer shows at its cursor, to find it again in the text being edited: lines of
+-- its text from there on, then the few before, and how far through the document it is
+-- (0–1). The page view's text comes from the PDF its pages are drawn from.
+local function reading_position(buf)
+  local win = vim.fn.bufwinid(buf)
+  if win == -1 then
+    return
+  end
+  local lnum = vim.api.nvim_win_get_cursor(win)[1]
+  local page, count, frac = page_at(buf, lnum)
+  local st = require("docview.pages").state[buf]
+  local text, at, ratio
+  if st then
+    if not (page and st.pdf) then
+      return
+    end
+    text = require("docview.pages").page_text(st.pdf, page) or {}
+    at = math.floor(frac * #text) + 1
+    ratio = (page - 1 + frac) / count
+  else
+    text = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    at = lnum
+    ratio = (lnum - 1) / math.max(1, #text)
+  end
+  local anchors = {}
+  for i = at, math.min(#text, at + 40) do
+    anchors[#anchors + 1] = text[i]
+  end
+  for i = at - 1, math.max(1, at - 20), -1 do
+    anchors[#anchors + 1] = text[i]
+  end
+  return { anchors = anchors, ratio = ratio, page = page }
+end
+
+-- Letters and digits only, lowercased, single spaces: the PDF's text, the viewer's and the
+-- Markdown then compare equal despite markup, punctuation and line breaks.
+local function normalize(s)
+  -- Typographic punctuation (U+2000–U+203F) and no-break spaces first; pandoc writes
+  -- curly quotes and dashes as plain ones.
+  s = s:gsub("\226\128[\128-\191]", " "):gsub("\194\160", " ")
+  return vim.trim((s:lower():gsub("[^%w\128-\255]+", " ")))
+end
+
+--- The line of `lines` where the text read in the viewer is (`where` from
+--- reading_position): the first anchor found exactly once, else the first found anywhere,
+--- at its occurrence nearest `where.ratio` of the way through; with none found, the line
+--- `where.ratio` of the way through.
+function M.locate(lines, where)
+  local parts, line_at, starts, pos = {}, {}, {}, 1
+  for i, line in ipairs(lines) do
+    local n = normalize(line)
+    if n ~= "" then
+      parts[#parts + 1], line_at[#parts + 1], starts[#parts + 1] = n, i, pos
+      pos = pos + #n + 1
+    end
+  end
+  local doc = table.concat(parts, " ")
+  local function line_of(offset)
+    local lo, hi = 1, #starts
+    while lo < hi do
+      local mid = math.floor((lo + hi + 1) / 2)
+      if starts[mid] <= offset then
+        lo = mid
+      else
+        hi = mid - 1
+      end
+    end
+    return line_at[lo]
+  end
+
+  local guess, nearest = where.ratio * #doc, nil
+  for _, anchor in ipairs(where.anchors) do
+    local needle = normalize(anchor)
+    -- Short lines ("Introduction", a page number) turn up anywhere.
+    if #needle >= 12 and not anchor:match(page_header) then
+      local found, from = {}, 1
+      while #found < 20 do
+        local s = doc:find(needle, from, true)
+        if not s then
+          break
+        end
+        found[#found + 1], from = s, s + 1
+      end
+      if #found == 1 then
+        return line_of(found[1])
+      end
+      if #found > 1 and not nearest then
+        table.sort(found, function(a, b)
+          return math.abs(a - guess) < math.abs(b - guess)
+        end)
+        nearest = found[1]
+      end
+    end
+  end
+  if nearest then
+    return line_of(nearest)
+  end
+  return math.max(1, math.min(#lines, math.floor(where.ratio * #lines) + 1))
+end
+
+-- Shows the pages again from `page`, by default the one at the top of the preview.
+local function refresh_preview(s, page)
   local pbuf = s.preview
   if not pbuf or not vim.api.nvim_buf_is_valid(pbuf) then
     return
+  end
+  if not page then
+    local win = vim.fn.bufwinid(pbuf)
+    page = win ~= -1 and page_at(pbuf, vim.fn.line("w0", win)) or nil
   end
   local pages = require("docview.pages")
   local old = pages.state[pbuf] and pages.state[pbuf].dir
@@ -271,7 +398,7 @@ local function refresh_preview(s)
       vim.api.nvim_buf_set_lines(pbuf, 0, -1, false, { "  Preview unavailable: " .. err })
       vim.bo[pbuf].modifiable = false
     end
-  end)
+  end, page)
   -- Each save makes a new cache entry; drop the one the preview no longer shows (unless
   -- another window still shows that version).
   if old and pages.state[pbuf] and pages.state[pbuf].dir ~= old and not pages.in_use(old) then
@@ -279,7 +406,7 @@ local function refresh_preview(s)
   end
 end
 
-local function open_preview(s, buf)
+local function open_preview(s, buf, page)
   local pages = require("docview.pages")
   if not require("docview").config.edit.preview or not pages.available(s.source) then
     return
@@ -294,7 +421,7 @@ local function open_preview(s, buf)
   vim.api.nvim_open_win(pbuf, false, { split = "right", win = edit_win ~= -1 and edit_win or 0 })
   require("docview").set_keymaps(pbuf, { "toggle_view", "edit" })
   s.preview = pbuf
-  refresh_preview(s)
+  refresh_preview(s, page or 1)
 end
 
 function M.save(buf, target)
@@ -420,6 +547,8 @@ function M.start(buf)
     err = require("docview.install").pandoc_too_old(err) or err
     return notify("could not open for editing: " .. err, vim.log.levels.ERROR)
   end
+  -- Read before the viewer's lines and page images go.
+  local where = reading_position(buf)
 
   require("docview.pages").stop(buf)
   for _, lhs in pairs(require("docview").config.keymaps) do
@@ -455,7 +584,15 @@ function M.start(buf)
     end,
   })
 
-  open_preview(s, buf)
+  -- Start where the viewer was, in the text and in the preview.
+  local win = vim.fn.bufwinid(buf)
+  if where and win ~= -1 then
+    vim.api.nvim_win_set_cursor(win, { M.locate(lines, where), 0 })
+    vim.api.nvim_win_call(win, function()
+      vim.cmd("normal! zz")
+    end)
+  end
+  open_preview(s, buf, where and where.page)
   notify(("editing %s as %s. :w saves it (earlier versions: :DocviewHistory), :e returns to the viewer"):format(
     vim.fn.fnamemodify(path, ":t"),
     fmt.kind == "csv" and "CSV" or "Markdown"
