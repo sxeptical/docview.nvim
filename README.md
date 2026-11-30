@@ -83,8 +83,9 @@ automatically a few seconds after Neovim starts:
 - above 1 GB in total, the least recently used documents go first;
 - version history: the newest 20 versions per document are kept, none older than 90 days.
 
-Documents on screen are never touched. `:DocviewCleanCache` runs the cleanup now and
-reports what it freed; `:DocviewClearCache` deletes the whole cache.
+Documents on screen and documents being edited are never touched. `:DocviewCleanCache`
+runs the cleanup now and reports what it freed; `:DocviewClearCache` deletes everything
+else in the cache.
 
 ## Text view
 
@@ -155,7 +156,7 @@ Without a plugin manager: `vim.opt.rtp:prepend("~/path/to/docview.nvim")`.
 | `:DocviewReload`       | Re-convert (e.g. after the file changed)           |
 | `:DocviewInfo`         | Show which converter was used                      |
 | `:DocviewCleanCache`   | Clean up old cached pages and backups now          |
-| `:DocviewClearCache`   | Delete cached page images and PDFs                 |
+| `:DocviewClearCache`   | Delete cached pages and PDFs not in use            |
 | `:checkhealth docview` | See what is installed                              |
 
 ## Options

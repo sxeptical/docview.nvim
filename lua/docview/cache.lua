@@ -62,9 +62,19 @@ end
 ---@field documents number cache folders removed
 ---@field files number single files removed (zoom renders, backups)
 
+-- While a cleanup runs, the callbacks waiting for it to finish (a second one started meanwhile,
+-- like :DocviewCleanCache right after startup, waits for the first instead of racing it).
+---@type fun(report: docview.CleanReport)[]|nil
+local waiting
+
 --- Cleans up now. `on_done(report)` is called when finished.
 ---@param on_done? fun(report: docview.CleanReport)
 function M.prune(on_done)
+  if waiting then
+    waiting[#waiting + 1] = on_done
+    return
+  end
+  waiting = { on_done }
   local cfg, now = config(), os.time()
   local report = { freed = 0, documents = 0, files = 0 }
   local root = M.root()
@@ -204,17 +214,72 @@ function M.prune(on_done)
   local function step()
     local ok, err = coroutine.resume(co)
     if not ok then
+      waiting = nil
       return vim.notify("docview: cache cleanup failed: " .. tostring(err), vim.log.levels.WARN)
     end
     if coroutine.status(co) == "dead" then
-      if on_done then
-        on_done(report)
+      local callbacks = waiting or {}
+      waiting = nil
+      for _, cb in ipairs(callbacks) do
+        cb(report)
       end
     else
       vim.schedule(step)
     end
   end
   step()
+end
+
+--- Deletes the whole cache except what is in use: the pages on screen and the working
+--- files of documents being edited. Waits for a cleanup that is running. Calls
+--- `on_done(report, kept)` with the number of folders kept.
+---@param on_done? fun(report: docview.CleanReport, kept: number)
+function M.clear(on_done)
+  if waiting then
+    waiting[#waiting + 1] = function()
+      M.clear(on_done)
+    end
+    return
+  end
+  local root = M.root()
+  local report, kept = { freed = 0, documents = 0, files = 0 }, 0
+  local function remove(path, kind)
+    if kind == "directory" then
+      report.freed = report.freed + size_of(path)
+      report.documents = report.documents + 1
+      vim.fn.delete(path, "rf")
+    else
+      local st = stat(path)
+      report.freed = report.freed + (st and st.size or 0)
+      report.files = report.files + 1
+      vim.fn.delete(path)
+    end
+  end
+  if vim.fn.isdirectory(root) == 1 then
+    for name, kind in vim.fs.dir(root) do
+      local path = root .. "/" .. name
+      if name == "edit" and kind == "directory" then
+        for sub, subkind in vim.fs.dir(path) do
+          local work = path .. "/" .. sub
+          if editing(work) then
+            kept = kept + 1
+          else
+            remove(work, subkind)
+          end
+        end
+        if not next(vim.fn.readdir(path)) then
+          vim.fn.delete(path, "d")
+        end
+      elseif in_use(path) then
+        kept = kept + 1
+      else
+        remove(path, kind)
+      end
+    end
+  end
+  if on_done then
+    on_done(report, kept)
+  end
 end
 
 function M.describe(report)

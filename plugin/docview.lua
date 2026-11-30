@@ -44,7 +44,12 @@ vim.defer_fn(function()
 end, 5000)
 
 vim.api.nvim_create_user_command("DocviewClearCache", function()
-  local dir = vim.fn.stdpath("cache") .. "/docview"
-  vim.fn.delete(dir, "rf")
-  vim.notify("docview: cleared " .. dir)
-end, { desc = "Delete cached page images and converted PDFs" })
+  local cache = require("docview.cache")
+  cache.clear(function(report, kept)
+    local msg = ("docview: cleared %s (%s)"):format(vim.fn.fnamemodify(cache.root(), ":~"), cache.describe(report))
+    if kept > 0 then
+      msg = msg .. ("; kept %d in use (documents on screen or being edited)"):format(kept)
+    end
+    vim.notify(msg)
+  end)
+end, { desc = "Delete cached page images and converted PDFs, except those in use" })

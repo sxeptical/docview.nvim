@@ -29,7 +29,7 @@ M.config = {
     pages = true,
   },
   -- Cleanup of cached pages and edit backups, run shortly after startup.
-  -- :DocviewCleanCache runs it on demand; :DocviewClearCache deletes the whole cache.
+  -- :DocviewCleanCache runs it on demand; :DocviewClearCache deletes all of the cache that isn't in use.
   cache = {
     auto_clean = true,
     -- Documents not opened (or previewed) for this long.
@@ -70,8 +70,8 @@ local function has(bin)
   return vim.fn.executable(bin) == 1
 end
 
-local function exec(cmd)
-  local ok, obj = pcall(vim.system, cmd, { text = true })
+local function exec(cmd, env)
+  local ok, obj = pcall(vim.system, cmd, { text = true, env = env })
   if not ok then
     return nil, obj
   end
@@ -244,12 +244,19 @@ function M.install_hint(ext)
   return install_hints[ext] and install.hint(install.pick(install_hints[ext]))
 end
 
+--- Converts `path` to text, waiting for the converter: returns the text and the converter,
+--- or nil and the errors. The viewer uses `M.convert_async`, which gives the same results.
 function M.convert(path, ext)
   local tried = {}
   for _, conv in ipairs(M.converters[ext] or {}) do
     if conv.available() then
       local ok, text, err = pcall(conv.run or function(p)
-        return exec(conv.argv(p))
+        local out, e = exec(conv.argv(p), conv.env)
+        -- LibreOffice's --cat succeeds with no output when another instance took the job.
+        if out and conv.exclusive and vim.trim(out) == "" then
+          return nil, "no text returned"
+        end
+        return out, e
       end, path)
       if ok and text then
         return text, conv
@@ -448,12 +455,9 @@ local function show_text(buf, path, note, on_done)
   end)
 end
 
+-- The caller has checked `pages.available(path)`.
 local function show_pages(buf, path)
   local pages = require("docview.pages")
-  local ok, reason = pages.available(path)
-  if not ok then
-    return false, reason
-  end
   local is_pdf = vim.fn.fnamemodify(path, ":e"):lower() == "pdf"
   vim.bo[buf].filetype = "docview"
   M.set_keymaps(buf)
@@ -468,13 +472,27 @@ local function show_pages(buf, path)
       show_text(buf, path, err)
     end
   end)
-  return true
 end
 
 --- Renders `path` into `buf` as pages or text (`view` defaults to `config.view`).
 --- `on_done` runs once the text view has its content (right away for pages).
+--- Returns false, leaving the buffer as it was, when pages were asked for and can't be shown.
 function M.render(buf, path, view, on_done)
   path = vim.fn.fnamemodify(path, ":p")
+
+  local pages, note = (view or M.config.view) == "pages" and vim.fn.filereadable(path) == 1, nil
+  if pages then
+    local ok, reason = require("docview.pages").available(path)
+    if not ok then
+      note = "page view unavailable: " .. reason
+      if view == "pages" then
+        -- Asked for explicitly (e.g. the toggle key): say why, and keep the current view.
+        vim.notify("docview: " .. note, vim.log.levels.WARN)
+        return false
+      end
+      pages = false
+    end
+  end
 
   -- Never let :w write converted text over the original document. ('modifiable' is off too;
   -- 'readonly' is not used because every redraw would warn about changing a readonly file.)
@@ -485,19 +503,15 @@ function M.render(buf, path, view, on_done)
   vim.bo[buf].swapfile = false
 
   M.set_keymaps(buf)
-  local note
-  if (view or M.config.view) == "pages" and vim.fn.filereadable(path) == 1 then
-    local ok, reason = show_pages(buf, path)
-    if ok then
-      return on_done and on_done()
+  if pages then
+    show_pages(buf, path)
+    if on_done then
+      on_done()
     end
-    note = "page view unavailable: " .. reason
-    if view == "pages" then
-      -- Asked for explicitly (e.g. the toggle key): say why, and keep the current view.
-      return vim.notify("docview: " .. note, vim.log.levels.WARN)
-    end
+    return true
   end
   show_text(buf, path, note, on_done)
+  return true
 end
 
 local function current_source()
@@ -536,19 +550,35 @@ function M.open_external()
   end
 end
 
-function M.toggle()
+-- The viewer state of the current buffer, or nil (with a message) when `action` doesn't
+-- apply to it: editing buffers and edit previews are left alone so no edits are lost.
+local function viewer_state(action)
   local state = vim.b.docview
   if not state then
-    return vim.notify("docview: not a docview buffer", vim.log.levels.WARN)
+    vim.notify("docview: not a docview buffer", vim.log.levels.WARN)
+  elseif state.view == "edit" then
+    vim.notify(("docview: can't %s while editing; :w saves, :e returns to the viewer (:e! drops unsaved edits)"):format(action), vim.log.levels.WARN)
+  elseif state.view == "preview" then
+    vim.notify(("docview: can't %s the edit preview; it refreshes on every :w"):format(action), vim.log.levels.WARN)
+  else
+    return state
   end
-  M.render(vim.api.nvim_get_current_buf(), state.source, state.view == "pages" and "text" or "pages")
-  vim.fn.winrestview({ topline = 1, lnum = 1 })
+end
+
+function M.toggle()
+  local state = viewer_state("switch views")
+  if not state then
+    return
+  end
+  if M.render(vim.api.nvim_get_current_buf(), state.source, state.view == "pages" and "text" or "pages") then
+    vim.fn.winrestview({ topline = 1, lnum = 1 })
+  end
 end
 
 function M.reload()
-  local state = vim.b.docview
+  local state = viewer_state("reload")
   if not state then
-    return vim.notify("docview: not a docview buffer", vim.log.levels.WARN)
+    return
   end
   local view, win = vim.fn.winsaveview(), vim.api.nvim_get_current_win()
   M.render(vim.api.nvim_get_current_buf(), state.source, state.view, function()
