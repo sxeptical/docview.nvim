@@ -182,13 +182,17 @@ give Markdown output for Word documents and layout-preserving PDF text.
 :DocviewInfo            Show which converter rendered the document, and why
                         page view isn't used when it isn't.
 
-                                                          *:DocviewCleanCache*
-:DocviewCleanCache      Clean up old cached pages and backups now, as is done
+                                                          *:DocviewClearCache*
+:DocviewClearCache      Clean up old cached pages and backups now, as is done
                         after startup, and report what was freed.
 
-                                                          *:DocviewClearCache*
-:DocviewClearCache      Delete the whole cache, except documents on screen
-                        and the working files of documents being edited.
+:DocviewClearCache!     The same, then delete the rest of the cache too,
+                        except documents on screen and the working files of
+                        documents being edited. Backups within the limits
+                        are kept.
+
+                                                          *:DocviewCleanCache*
+:DocviewCleanCache      Deprecated name of |:DocviewClearCache| without !.
 
 :checkhealth docview    See what is installed and what to install.
 

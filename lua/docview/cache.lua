@@ -1,5 +1,5 @@
 -- Keeps the page cache and the edit backups from growing forever. Runs shortly after
--- startup (config.cache.auto_clean) or with :DocviewCleanCache, a few entries per event
+-- startup (config.cache.auto_clean) or with :DocviewClearCache, a few entries per event
 -- loop tick so the editor never waits on it.
 --
 -- Cache layout (stdpath("cache")/docview):
@@ -63,7 +63,7 @@ end
 ---@field files number single files removed (zoom renders, backups)
 
 -- While a cleanup runs, the callbacks waiting for it to finish (a second one started meanwhile,
--- like :DocviewCleanCache right after startup, waits for the first instead of racing it).
+-- like :DocviewClearCache right after startup, waits for the first instead of racing it).
 ---@type fun(report: docview.CleanReport)[]|nil
 local waiting
 

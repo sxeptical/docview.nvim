@@ -30,11 +30,35 @@ vim.api.nvim_create_user_command("DocviewToggle", function()
   require("docview").toggle()
 end, { desc = "Switch between page images and text" })
 
-vim.api.nvim_create_user_command("DocviewCleanCache", function()
-  require("docview.cache").prune(function(report)
-    vim.notify("docview: " .. require("docview.cache").describe(report))
+-- Without !, the cleanup that runs after startup; with !, that and then everything else not in use.
+local function clear_cache(bang)
+  local cache = require("docview.cache")
+  cache.prune(function(pruned)
+    if not bang then
+      return vim.notify("docview: " .. cache.describe(pruned))
+    end
+    cache.clear(function(report, kept)
+      for k, v in pairs(pruned) do
+        report[k] = report[k] + v
+      end
+      local msg = ("docview: cleared %s (%s)"):format(vim.fn.fnamemodify(cache.root(), ":~"), cache.describe(report))
+      if kept > 0 then
+        msg = msg .. ("; kept %d in use (documents on screen or being edited)"):format(kept)
+      end
+      vim.notify(msg)
+    end)
   end)
-end, { desc = "Remove old cached pages and backups now (also runs after startup)" })
+end
+
+vim.api.nvim_create_user_command("DocviewClearCache", function(o)
+  clear_cache(o.bang)
+end, { bang = true, desc = "Clean up old cached pages and backups now; with ! delete all cached pages not in use" })
+
+-- The old name of :DocviewClearCache without !.
+vim.api.nvim_create_user_command("DocviewCleanCache", function()
+  vim.notify("docview: :DocviewCleanCache is now :DocviewClearCache", vim.log.levels.WARN)
+  clear_cache(false)
+end, { desc = "Deprecated: use :DocviewClearCache" })
 
 -- After setup() has run, and once Neovim has settled, so startup isn't slowed.
 vim.defer_fn(function()
@@ -42,14 +66,3 @@ vim.defer_fn(function()
     require("docview.cache").prune()
   end
 end, 5000)
-
-vim.api.nvim_create_user_command("DocviewClearCache", function()
-  local cache = require("docview.cache")
-  cache.clear(function(report, kept)
-    local msg = ("docview: cleared %s (%s)"):format(vim.fn.fnamemodify(cache.root(), ":~"), cache.describe(report))
-    if kept > 0 then
-      msg = msg .. ("; kept %d in use (documents on screen or being edited)"):format(kept)
-    end
-    vim.notify(msg)
-  end)
-end, { desc = "Delete cached page images and converted PDFs, except those in use" })

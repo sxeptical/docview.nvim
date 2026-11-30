@@ -29,7 +29,7 @@ M.config = {
     pages = true,
   },
   -- Cleanup of cached pages and edit backups, run shortly after startup.
-  -- :DocviewCleanCache runs it on demand; :DocviewClearCache deletes all of the cache that isn't in use.
+  -- :DocviewClearCache runs it on demand; :DocviewClearCache! also deletes all of the cache that isn't in use.
   cache = {
     auto_clean = true,
     -- Documents not opened (or previewed) for this long.

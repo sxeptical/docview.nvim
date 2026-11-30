@@ -81,6 +81,62 @@ test("clear waits for a running cleanup", function()
   eq({ "prune", "clear" }, order)
 end)
 
+-- A cache folder for the current version of a real file, which a cleanup keeps, and more
+-- versions in its history than a cleanup keeps.
+local function current_doc()
+  vim.fn.delete(cache.root(), "rf")
+  local file = tempdir() .. "/doc.pdf"
+  touch(file)
+  local st = vim.uv.fs_stat(file)
+  local key = table.concat({ file, st.size, st.mtime.sec, st.mtime.nsec }, ":")
+  local dir = ("%s/%s-%s"):format(cache.root(), vim.fn.sha256(file):sub(1, 12), vim.fn.sha256(key):sub(1, 12))
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ file }, dir .. "/source")
+  local history = require("docview.history")
+  local versions = history.root() .. "/" .. vim.fn.sha256(file):sub(1, 12)
+  vim.fn.mkdir(versions, "p")
+  vim.fn.writefile({ file }, versions .. "/source")
+  for i = 1, 25 do
+    touch(versions .. "/" .. os.date("%Y%m%d-%H%M%S", os.time() - i * 60) .. ".pdf")
+  end
+  return dir, function()
+    return #history.versions_in(versions)
+  end
+end
+
+local function run_command(cmd)
+  if vim.fn.exists(":DocviewClearCache") == 0 then
+    -- Not loaded under -u NONE; and keep its cleanup after startup out of the other tests.
+    require("docview").config.cache.auto_clean = false
+    vim.cmd.runtime("plugin/docview.lua")
+  end
+  local notify, msg = vim.notify, nil
+  vim.notify = function(m)
+    msg = m
+  end
+  vim.cmd(cmd)
+  vim.wait(5000, function()
+    return msg ~= nil
+  end)
+  vim.notify = notify
+  return truthy(msg, "timed out")
+end
+
+test(":DocviewClearCache cleans up and keeps current documents", function()
+  local dir, versions = current_doc()
+  run_command("DocviewClearCache")
+  eq(1, vim.fn.isdirectory(dir))
+  eq(require("docview").config.cache.backups_keep, versions())
+end)
+
+test(":DocviewClearCache! also deletes current documents", function()
+  local dir, versions = current_doc()
+  local msg = run_command("DocviewClearCache!")
+  eq(0, vim.fn.isdirectory(dir))
+  eq(require("docview").config.cache.backups_keep, versions())
+  truthy(msg:find("cleared", 1, true), msg)
+end)
+
 test("prune keeps the newest versions of each document", function()
   local history = require("docview.history")
   local dir = history.root() .. "/abcdefabcdef"
