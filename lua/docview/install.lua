@@ -46,31 +46,47 @@ local programs = {
   poppler = "pdftotext",
   antiword = "antiword",
   zip = "unzip",
-  libreoffice = "soffice",
 }
 
 --- Whether `tool` is installed (so suggesting to install it would not help).
 function M.installed(tool)
+  if tool == "libreoffice" then
+    -- Also found outside PATH (/opt/libreofficeX.Y, the macOS app).
+    return require("docview.pages").soffice() ~= nil
+  end
   return programs[tool] ~= nil and vim.fn.executable(programs[tool]) == 1
 end
 
 local pandoc_version ---@type number[]|false|nil
 local pandoc_version_string
 
+--- Reads the version from `pandoc --version` output: { major, minor, patch } and the
+--- version as printed, or nil.
+function M.parse_pandoc_version(out)
+  local a, b, c = (out or ""):match("^pandoc[^%d]*(%d+)%.(%d+)%.?(%d*)")
+  if a then
+    return { tonumber(a), tonumber(b), tonumber(c) or 0 }, out:match("^pandoc[^%d]*([%d%.]+)")
+  end
+end
+
 --- pandoc's version as { major, minor, patch }, or nil when pandoc isn't installed.
 function M.pandoc_version()
   if pandoc_version == nil then
     pandoc_version = false
     if vim.fn.executable("pandoc") == 1 then
-      local out = vim.system({ "pandoc", "--version" }, { text = true }):wait().stdout or ""
-      local a, b, c = out:match("^pandoc[^%d]*(%d+)%.(%d+)%.?(%d*)")
-      if a then
-        pandoc_version = { tonumber(a), tonumber(b), tonumber(c) or 0 }
-        pandoc_version_string = out:match("^pandoc[^%d]*([%d%.]+)")
-      end
+      local ok, obj = pcall(vim.system, { "pandoc", "--version" }, { text = true })
+      local out = ok and obj:wait(10000).stdout or ""
+      pandoc_version, pandoc_version_string = M.parse_pandoc_version(out)
+      pandoc_version = pandoc_version or false
     end
   end
   return pandoc_version or nil
+end
+
+--- pandoc's version as it prints it, e.g. "2.9.2.1", or nil.
+function M.pandoc_version_string()
+  local v = M.pandoc_version()
+  return v and (pandoc_version_string or table.concat(v, ".")) or nil
 end
 
 --- Whether pandoc is at least `major.minor.patch`.
@@ -93,7 +109,7 @@ function M.pandoc_too_old(err)
   local v = M.pandoc_version()
   if fmt and v then
     return ("your pandoc (%s) is too old to read %s files; newer versions can (https://pandoc.org/installing.html)"):format(
-      pandoc_version_string or table.concat(v, "."),
+      M.pandoc_version_string() or table.concat(v, "."),
       fmt:upper()
     )
   end

@@ -83,20 +83,30 @@ function M.versions(path)
   return M.versions_in(dir)
 end
 
-local function read(file)
-  local fd = io.open(file, "rb")
-  if not fd then
-    return nil
-  end
-  local data = fd:read("*a")
-  fd:close()
-  return data
-end
-
-local function same_content(a, b)
+--- Whether two files hold the same bytes, read a piece at a time (documents can be large).
+function M.same_content(a, b)
   local sa, sb = vim.uv.fs_stat(a), vim.uv.fs_stat(b)
-  return sa and sb and sa.size == sb.size and read(a) == read(b)
+  if not (sa and sb and sa.size == sb.size) then
+    return false
+  end
+  local fa, fb = io.open(a, "rb"), io.open(b, "rb")
+  local same = fa ~= nil and fb ~= nil
+  while same do
+    local ca, cb = fa:read(65536), fb:read(65536)
+    same = ca == cb
+    if not ca then
+      break
+    end
+  end
+  if fa then
+    fa:close()
+  end
+  if fb then
+    fb:close()
+  end
+  return same
 end
+local same_content = M.same_content
 
 --- Saves the version of `path` currently on disk to its history. Returns the backup's path
 --- (an existing one if the newest backup is identical), or nil and an error.
@@ -138,25 +148,36 @@ function M.label(time)
   return os.date("%a %d %b %Y, %H:%M:%S", time), ago
 end
 
--- Text of a document for comparing versions: Markdown with one line per paragraph, so the
--- diff lines up by paragraph, or CSV with formulas for spreadsheets.
+-- Text of a document for comparing versions, as `cb(lines, filetype)`: Markdown with one
+-- line per paragraph, so the diff lines up by paragraph, or CSV with formulas for
+-- spreadsheets. When pandoc can't read it (an old pandoc and RTF), the viewer's text.
 local function document_text(file, ext, cb)
   if ext == "xlsx" then
     local lines, err = require("docview.edit").csv_lines(file)
-    return cb(lines or { "could not read: " .. tostring(err) })
+    return cb(lines or { "could not read: " .. tostring(err) }, "csv")
+  end
+  local function viewer_text()
+    require("docview").convert_async(file, ext, function(text, conv)
+      cb(require("docview").text_lines(file, ext, text, conv))
+    end)
   end
   local from = ({ docx = "docx", odt = "odt", rtf = "rtf" })[ext]
-  if from and vim.fn.executable("pandoc") == 1 then
-    vim.system({ "pandoc", "--from=" .. from, "--to=gfm", "--wrap=none", file }, { text = true }, function(r)
-      vim.schedule(function()
-        cb(r.code == 0 and vim.split(r.stdout, "\n", { plain = true }) or { "pandoc failed: " .. (r.stderr or "") })
-      end)
-    end)
-    return
+  if not from or vim.fn.executable("pandoc") == 0 then
+    return viewer_text()
   end
-  require("docview").convert_async(file, ext, function(text, conv)
-    cb((require("docview").text_lines(file, ext, text, conv)))
+  local opts = { text = true, timeout = require("docview").config.timeout }
+  local ok = pcall(vim.system, { "pandoc", "--from=" .. from, "--to=gfm", "--wrap=none", file }, opts, function(r)
+    vim.schedule(function()
+      if r.code == 0 then
+        cb(vim.split(r.stdout, "\n", { plain = true }), "markdown")
+      else
+        viewer_text()
+      end
+    end)
   end)
+  if not ok then
+    viewer_text()
+  end
 end
 
 --- Opens a tab comparing the text of `version` (left) with the current document (right).
@@ -180,7 +201,7 @@ function M.diff(path, version)
   sides[2] = side(vim.api.nvim_get_current_win(), "current")
   local pending = 2
   for i, file in ipairs({ version.file, path }) do
-    document_text(file, ext, function(lines)
+    document_text(file, ext, function(lines, ft)
       local s = sides[i]
       if not vim.api.nvim_buf_is_valid(s.buf) then
         return
@@ -188,7 +209,7 @@ function M.diff(path, version)
       vim.bo[s.buf].modifiable = true
       vim.api.nvim_buf_set_lines(s.buf, 0, -1, false, lines)
       vim.bo[s.buf].modifiable = false
-      vim.bo[s.buf].filetype = ext == "xlsx" and "csv" or "markdown"
+      vim.bo[s.buf].filetype = ft or "text"
       pending = pending - 1
       if pending == 0 then
         for _, x in ipairs(sides) do
@@ -227,7 +248,7 @@ function M.restore(path, version, opts)
   if not saved then
     return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
   end
-  local tmp = ("%s/.%s.docview-restore"):format(vim.fn.fnamemodify(path, ":h"), name)
+  local tmp = ("%s/.%s.docview-restore-%d"):format(vim.fn.fnamemodify(path, ":h"), name, vim.uv.os_getpid())
   local ok, cerr = vim.uv.fs_copyfile(version.file, tmp)
   local renamed, rerr = ok and vim.uv.fs_rename(tmp, path)
   if not renamed then
@@ -273,7 +294,7 @@ function M.pick(arg)
     return notify(("%s has no saved versions yet (they are made when you save an edit)"):format(name))
   end
 
-  local ok = pcall(require, "snacks")
+  local ok, Snacks = pcall(require, "snacks")
   if not ok or not Snacks.picker then
     local items = vim.tbl_map(function(v)
       local when, ago = M.label(v.time)

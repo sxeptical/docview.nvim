@@ -5,8 +5,20 @@
 -- to PDF, which takes a few seconds the first time, its text is shown instead.
 local M = {}
 
+-- Text of recently previewed documents, the newest few, so going back to one is instant.
+-- Failures aren't kept: a converter installed meanwhile should get its chance.
 ---@type table<string, {key:string, lines:string[], ft:string}>
-local text_cache = {}
+local text_cache, cached_paths, cache_max = {}, {}, 50
+
+local function remember(path, entry)
+  if not text_cache[path] then
+    cached_paths[#cached_paths + 1] = path
+    if #cached_paths > cache_max then
+      text_cache[table.remove(cached_paths, 1)] = nil
+    end
+  end
+  text_cache[path] = entry
+end
 
 local function cache_key(path)
   local stat = vim.uv.fs_stat(path)
@@ -34,10 +46,16 @@ local function show_text(ctx, path, ext)
   local item = ctx.item
   require("docview").convert_async(path, ext, function(text, conv)
     local lines, ft = require("docview").text_lines(path, ext, text, conv)
-    text_cache[path] = { key = key, lines = lines, ft = ft }
-    -- Only if the picker still shows this item as text (the pages may have taken over).
-    if ctx.preview.item == item and ctx.preview.win:valid() and not require("docview.pages").state[ctx.buf] then
-      set_text(ctx, path, lines, ft)
+    if text then
+      remember(path, { key = key, lines = lines, ft = ft })
+    end
+    -- Only if the picker still shows this item as text: the pages may have taken over, in
+    -- a buffer of their own (so check the one the preview window shows now).
+    if ctx.preview.item == item and ctx.preview.win:valid() then
+      local shown = vim.api.nvim_win_get_buf(ctx.preview.win.win)
+      if not require("docview.pages").state[shown] then
+        set_text(ctx, path, lines, ft)
+      end
     end
   end)
 end
@@ -63,6 +81,7 @@ function M.file(ctx)
   if item.buf and vim.api.nvim_buf_is_loaded(item.buf) then
     return false
   end
+  local Snacks = require("snacks")
   local path = Snacks.picker.util.path(item)
   if not path or vim.fn.isdirectory(path) == 1 or not vim.uv.fs_stat(path) then
     return false
