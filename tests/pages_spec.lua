@@ -1,0 +1,104 @@
+local pages = require("docview.pages")
+
+local function upvalue(fn, name)
+  for i = 1, 200 do
+    local n, v = debug.getupvalue(fn, i)
+    if not n then
+      break
+    end
+    if n == name then
+      return v
+    end
+  end
+  error("no upvalue " .. name)
+end
+
+-- A PDF with `n` blank pages.
+local function pdf(n)
+  local out = tempdir() .. "/blank (1).pdf"
+  local r = vim.system({ "gs", "-q", "-dSAFER", "-sDEVICE=pdfwrite", "-o", out, "-c", string.rep("showpage ", n) }):wait()
+  assert(r.code == 0, r.stderr)
+  return out
+end
+
+test("page_count reads the number of pages", function()
+  skip_unless("gs")
+  local count
+  upvalue(pages.show, "page_count")(pdf(3), function(n)
+    count = n
+  end)
+  vim.wait(10000, function()
+    return count ~= nil
+  end)
+  eq(3, count)
+end)
+
+test("showing a missing file fails instead of raising an error", function()
+  local reason
+  pages.show(vim.api.nvim_get_current_buf(), "/no/such/file.pdf", function(err)
+    reason = err
+  end)
+  truthy(reason and reason:find("cannot read", 1, true), reason)
+  eq(nil, pages.state[vim.api.nvim_get_current_buf()])
+end)
+
+local function window_options()
+  return { vim.wo.number, vim.wo.signcolumn, vim.wo.list }
+end
+
+local function setlocal(name, value)
+  vim.api.nvim_set_option_value(name, value, { scope = "local", win = 0 })
+end
+
+test("a window gets its own options back when it leaves the pages", function()
+  skip_unless("gs")
+  local file = pdf(1)
+  vim.wo.number, vim.wo.signcolumn, vim.wo.list = true, "yes", true
+  local buf = vim.api.nvim_create_buf(true, true)
+  vim.api.nvim_win_set_buf(0, buf)
+  pages.show(buf, file, function() end)
+  eq({ false, "no", false }, window_options())
+  vim.cmd("enew")
+  eq({ true, "yes", true }, window_options(), "after :enew")
+  vim.api.nvim_win_set_buf(0, buf)
+  eq(false, vim.wo.number, "pages again")
+  pages.stop(buf)
+  eq({ true, "yes", true }, window_options(), "after stop")
+end)
+
+test("leaving the pages restores local values, not the global ones", function()
+  skip_unless("gs")
+  vim.o.number, vim.o.signcolumn, vim.o.list = false, "auto", false
+  local buf = vim.api.nvim_create_buf(true, true)
+  vim.api.nvim_win_set_buf(0, buf)
+  setlocal("number", true)
+  setlocal("signcolumn", "yes:2")
+  setlocal("list", true)
+  pages.show(buf, pdf(1), function() end)
+  eq({ false, "no", false }, window_options())
+  -- What switching to the text view does.
+  pages.stop(buf)
+  eq({ true, "yes:2", true }, window_options())
+end)
+
+test("a resize during a scroll still redraws the pages", function()
+  local scroll = vim.api.nvim_get_autocmds({ group = "docview.pages.scroll" })[1].callback
+  local schedule = upvalue(scroll, "schedule")
+  local calls, draw, sync = {}, pages.draw, pages.sync
+  pages.draw = function()
+    calls[#calls + 1] = "draw"
+  end
+  pages.sync = function()
+    calls[#calls + 1] = "sync"
+  end
+  local buf = vim.api.nvim_get_current_buf()
+  schedule(buf, "sync")
+  schedule(buf, "draw")
+  schedule(buf, "sync")
+  vim.wait(100, function()
+    return #calls > 0
+  end)
+  vim.wait(20)
+  pages.draw, pages.sync = draw, sync
+  eq({ "draw" }, calls)
+end)

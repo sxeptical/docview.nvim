@@ -144,6 +144,8 @@ lazy.nvim (keep it un-lazy; it only registers autocmds at startup):
 
 Without a plugin manager: `vim.opt.rtp:prepend("~/path/to/docview.nvim")`.
 
+Everything in this README is also in `:help docview`.
+
 ## Usage
 
 | Key / command          | Action                                             |
@@ -204,3 +206,8 @@ require("docview").setup({
   },
 })
 ```
+
+## Development
+
+`make test` runs the tests in a headless Neovim (`nvim --headless -u NONE -l tests/run.lua`);
+tests that need Ghostscript, pandoc or zip are skipped when those aren't installed.

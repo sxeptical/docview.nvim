@@ -1,0 +1,139 @@
+local edit = require("docview.edit")
+
+test("csv_field quotes only what needs it", function()
+  eq("plain", edit.csv_field("plain"))
+  eq('"a,b"', edit.csv_field("a,b"))
+  eq('"say ""hi"""', edit.csv_field('say "hi"'))
+  eq('" padded "', edit.csv_field(" padded "))
+  eq('"two\nlines"', edit.csv_field("two\nlines"))
+  -- Would read back as the start of a new sheet.
+  eq('"### Sheet: x"', edit.csv_field("### Sheet: x"))
+end)
+
+test("csv_to_sheets keeps a quote inside an unquoted field", function()
+  local sheets = edit.csv_to_sheets({ '5" pipe,2', "next,row" })
+  eq({ { '5" pipe', "2" }, { "next", "row" } }, sheets[1].rows)
+end)
+
+test("csv_to_sheets reads quoted fields across lines and escaped quotes", function()
+  local sheets = edit.csv_to_sheets({ 'a,"multi', 'line ""q""",b', "c" })
+  eq({ { "a", 'multi\nline "q"', "b" }, { "c" } }, sheets[1].rows)
+end)
+
+test("csv_to_sheets splits sheets and cleans up their names", function()
+  local sheets = edit.csv_to_sheets({
+    "### Sheet: a/b",
+    "1",
+    "",
+    "### Sheet: A/B",
+    '"### Sheet: not a sheet"',
+    "",
+    "### Sheet: " .. string.rep("x", 40),
+  })
+  eq({ "a_b", "A_B (2)", string.rep("x", 31) }, { sheets[1].name, sheets[2].name, sheets[3].name })
+  eq({ { "1" } }, sheets[1].rows)
+  eq({ { "### Sheet: not a sheet" } }, sheets[2].rows)
+end)
+
+test("csv_to_sheets names a sheet without a header", function()
+  eq("Sheet1", edit.csv_to_sheets({ "1,2" })[1].name)
+end)
+
+test("a spreadsheet survives editing as CSV", function()
+  skip_unless("zip", "unzip")
+  local ooxml = require("docview.ooxml")
+  local out = tempdir() .. "/book.xlsx"
+  local sheets = {
+    { name = "One", rows = { { "a,b", 'q"', "### Sheet: x" }, { "", "2", "=B2*2" } } },
+    { name = "Two", rows = { { "multi\nline" } } },
+  }
+  truthy(ooxml.write_xlsx(out, sheets))
+  local again = tempdir() .. "/again.xlsx"
+  truthy(ooxml.write_xlsx(again, edit.csv_to_sheets(edit.csv_lines(out))))
+  eq(edit.csv_lines(out), edit.csv_lines(again))
+  local read = ooxml.xlsx_sheets(again, { formulas = true })
+  eq("### Sheet: x", read[1].rows[1][3])
+  eq("=B2*2", read[1].rows[2][3])
+  eq("multi\nline", read[2].rows[1][1])
+end)
+
+-- An edit session as edit.start would make it, without converting anything.
+local function session(ext)
+  local dir = tempdir()
+  local buf = vim.api.nvim_create_buf(true, false)
+  local source = dir .. "/doc." .. ext
+  vim.fn.writefile({ "original" }, source)
+  edit.sessions[buf] = { source = source, ext = ext, fmt = edit.formats[ext], dir = dir }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# Heading", "", "text" })
+  vim.bo[buf].modified = true
+  return buf, dir
+end
+
+test("a document can't be saved as a spreadsheet", function()
+  local buf, dir = session("docx")
+  local seen = notifications(function()
+    edit.save(buf, dir .. "/out.xlsx")
+  end)
+  edit.sessions[buf] = nil
+  eq(0, vim.fn.filereadable(dir .. "/out.xlsx"))
+  truthy(seen[1].msg:find("Markdown can't become a spreadsheet", 1, true), seen[1].msg)
+  eq(vim.log.levels.ERROR, seen[1].level)
+end)
+
+test("a spreadsheet can't be saved as a document", function()
+  local buf, dir = session("xlsx")
+  local seen = notifications(function()
+    edit.save(buf, dir .. "/out.docx")
+  end)
+  edit.sessions[buf] = nil
+  eq(0, vim.fn.filereadable(dir .. "/out.docx"))
+  truthy(seen[1].msg:find("CSV can't become a document", 1, true), seen[1].msg)
+end)
+
+test(":w name.md writes the text as it is", function()
+  local buf, dir = session("docx")
+  notifications(function()
+    edit.save(buf, dir .. "/notes.md")
+  end)
+  edit.sessions[buf] = nil
+  eq({ "# Heading", "", "text" }, vim.fn.readfile(dir .. "/notes.md"))
+end)
+
+test(":w to a folder that doesn't exist reports the error", function()
+  local buf, dir = session("docx")
+  local seen = notifications(function()
+    edit.save(buf, dir .. "/missing/notes.md")
+  end)
+  edit.sessions[buf] = nil
+  truthy(seen[1].msg:find("not written", 1, true), seen[1].msg)
+end)
+
+test("editing a .docx without zip keeps the styles and warns", function()
+  skip_unless("pandoc")
+  local dir = tempdir()
+  local docx = dir .. "/doc.docx"
+  vim.system({ "pandoc", "--from=markdown", "--output=" .. docx }, { stdin = "# Title\n\ntext\n" }):wait()
+  truthy(vim.fn.filereadable(docx) == 1, "pandoc made no docx")
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  vim.b[buf].docview = { source = docx, view = "text" }
+  require("docview").config.edit.preview = false
+  -- Hide zip and unzip.
+  local executable = vim.fn.executable
+  vim.fn.executable = function(bin)
+    if bin == "zip" or bin == "unzip" then
+      return 0
+    end
+    return executable(bin)
+  end
+  local ok, seen = pcall(notifications, function()
+    edit.start(buf)
+  end)
+  vim.fn.executable = executable
+  truthy(ok, seen)
+  local s = truthy(edit.sessions[buf], "not editing: " .. vim.inspect(seen))
+  eq(1, vim.fn.filereadable(s.dir .. "/reference.docx"))
+  truthy(seen[1].msg:find("zip and unzip are not installed", 1, true), vim.inspect(seen))
+  truthy(vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]:find("Title", 1, true))
+  edit.stop(buf)
+end)

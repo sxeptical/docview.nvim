@@ -1,0 +1,54 @@
+local docview = require("docview")
+
+-- A buffer as edit mode leaves it, with unsaved changes.
+local function editing_buffer(view)
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# my unsaved edit" })
+  vim.bo[buf].modified = true
+  vim.b[buf].docview = { source = "/tmp/doc.docx", view = view }
+  return buf
+end
+
+for _, view in ipairs({ "edit", "preview" }) do
+  for _, action in ipairs({ "toggle", "reload" }) do
+    test(("%s leaves %s buffers alone"):format(action, view), function()
+      local buf = editing_buffer(view)
+      local seen = notifications(docview[action])
+      eq({ "# my unsaved edit" }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+      eq(view, vim.b[buf].docview.view)
+      eq(vim.log.levels.WARN, seen[1].level)
+    end)
+  end
+end
+
+test("toggle keeps the view and the position when pages can't be shown", function()
+  local dir = tempdir()
+  local file = dir .. "/book.epub"
+  vim.fn.writefile({ "not really an epub" }, file)
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  local lines = {}
+  for i = 1, 100 do
+    lines[i] = "line " .. i
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.b[buf].docview = { source = file, view = "text" }
+  vim.api.nvim_win_set_cursor(0, { 50, 0 })
+  local seen = notifications(docview.toggle)
+  eq(50, vim.api.nvim_win_get_cursor(0)[1])
+  eq("text", vim.b[buf].docview.view)
+  eq(lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  truthy(seen[1].msg:find("page view unavailable", 1, true), seen[1].msg)
+end)
+
+test("text_lines turns a failure into advice", function()
+  local lines, ft = docview.text_lines("/x/doc.pptx", "pptx", nil, { "built-in: failed" })
+  eq("text", ft)
+  truthy(vim.tbl_contains(lines, "built-in: failed"))
+end)
+
+test("text_lines splits PDF pages", function()
+  local lines = docview.text_lines("/x/doc.pdf", "pdf", "one\ftwo\f", { ft = "text" })
+  eq({ "── Page 1 of 2 ──", "one", "", "── Page 2 of 2 ──", "two" }, lines)
+end)

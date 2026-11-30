@@ -1,0 +1,28 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Neovim ${{ matrix.neovim }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version and the latest release.
+        neovim: [v0.10.4, stable]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.neovim }}
+      - name: Install tools the tests use
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ghostscript pandoc zip unzip
+      - name: Run tests
+        run: make test
+      - name: Check the help file
+        run: make helptags
