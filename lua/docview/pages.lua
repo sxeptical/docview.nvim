@@ -20,6 +20,7 @@ local M = {}
 ---@field zoom number
 ---@field status? string
 ---@field closed? boolean
+---@field jobs table<vim.SystemObj, boolean> Ghostscript processes still rendering
 
 ---@type table<number, docview.PageState>
 M.state = {}
@@ -29,6 +30,16 @@ local header_fmt = "── Page %d of %d ──"
 
 local function config()
   return require("docview").config.pages
+end
+
+local function timeout()
+  return require("docview").config.timeout
+end
+
+-- snacks.nvim, without assuming its `Snacks` global has been set up.
+local function snacks()
+  local ok, mod = pcall(require, "snacks")
+  return ok and mod or nil
 end
 
 local function version_of(dir)
@@ -57,8 +68,8 @@ local soffice = M.soffice
 
 --- Whether pages can be shown for this file; the second value explains why not.
 function M.available(path)
-  local ok = pcall(require, "snacks")
-  if not ok or not Snacks.image then
+  local Snacks = snacks()
+  if not Snacks or not Snacks.image then
     return false, "snacks.nvim is not installed"
   end
   if not Snacks.image.supports_terminal() or not Snacks.image.terminal.env().placeholders then
@@ -77,15 +88,27 @@ function M.available(path)
   return true
 end
 
+-- Runs `cmd` in the background and calls `cb(ok, err, timed_out)`. Returns the process,
+-- so it can be stopped, or nil when it could not start.
 local function run(cmd, cb)
-  local ok, err = pcall(vim.system, cmd, { text = true }, function(r)
+  local limit = timeout()
+  local ok, obj = pcall(vim.system, cmd, { text = true, timeout = limit }, function(r)
     vim.schedule(function()
-      cb(r.code == 0, vim.trim(r.stderr or ""))
+      -- vim.system kills a process that runs past the timeout and reports code 124. A
+      -- process killed by a signal otherwise exits with code 0, so check for that too.
+      local timed_out = r.code == 124 and r.signal ~= 0
+      local err = vim.trim(r.stderr or "")
+      if timed_out then
+        err = ("%s timed out after %d s"):format(vim.fs.basename(cmd[1]), math.floor(limit / 1000))
+      end
+      cb(r.code == 0 and r.signal == 0, err, timed_out)
     end)
   end)
   if not ok then
-    cb(false, err)
+    cb(false, obj, false)
+    return nil
   end
+  return obj
 end
 
 local function exists(file)
@@ -108,7 +131,7 @@ local function snacks_dpi(png)
   local head = fd:read(512) or ""
   fd:close()
   local at = head:find("pHYs", 1, true)
-  if not at then
+  if not at or at + 12 > #head then
     return 72
   end
   local x = head:byte(at + 4) * 16777216 + head:byte(at + 5) * 65536 + head:byte(at + 6) * 256 + head:byte(at + 7)
@@ -131,9 +154,13 @@ end
 
 -- One folder per version of a document: "<path hash>-<version hash>", so the versions of
 -- one document can be found by their shared prefix. The folder's modification time records
--- when it was last used, for `docview.cache` to clean up by age.
+-- when it was last used, for `docview.cache` to clean up by age. Returns nil and an error
+-- when the document can't be read (it may have been deleted meanwhile).
 local function cache_dir(path)
-  local stat = assert(vim.uv.fs_stat(path))
+  local stat, err = vim.uv.fs_stat(path)
+  if not stat then
+    return nil, "cannot read " .. vim.fn.fnamemodify(path, ":~") .. ": " .. tostring(err)
+  end
   local key = table.concat({ path, stat.size, stat.mtime.sec, stat.mtime.nsec }, ":")
   local root = require("docview.cache").root()
   local prefix = vim.fn.sha256(path):sub(1, 12)
@@ -171,14 +198,20 @@ local function next_conversion()
   vim.list_extend(cmd, { "--convert-to", "pdf", "--outdir", job.dir, job.source })
   local produced = job.dir .. "/" .. vim.fn.fnamemodify(job.source, ":t:r") .. ".pdf"
   local function attempt(tries)
-    run(cmd, function(_, err)
+    run(cmd, function(_, err, timed_out)
       -- soffice exits 0 even when the conversion fails, and a fresh profile occasionally
-      -- exits before converting, so check for the file and retry once.
-      if not exists(produced) and tries < 2 then
+      -- exits before converting, so check for the file and retry once (but not after a
+      -- timeout: a document that hangs LibreOffice would only hang it again).
+      if not exists(produced) and tries < 2 and not timed_out then
         return attempt(tries + 1)
       end
+      -- Free the queue before reporting, so an error in the callback can't block it.
       office_busy = false
-      if exists(produced) then
+      vim.schedule(next_conversion)
+      if timed_out then
+        vim.fn.delete(produced)
+        job.cb(nil, ("LibreOffice timed out after %d s converting the file"):format(math.floor(timeout() / 1000)))
+      elseif exists(produced) then
         vim.uv.fs_rename(produced, job.out)
         job.cb(job.out)
       else
@@ -192,7 +225,6 @@ local function next_conversion()
         end
         job.cb(nil, "LibreOffice could not convert the file" .. (detail ~= "" and (": " .. detail) or ""))
       end
-      next_conversion()
     end)
   end
   attempt(1)
@@ -223,31 +255,81 @@ local function ps_string(s)
   return "(" .. s:gsub("[\\()]", "\\%0") .. ")"
 end
 
+-- The number of pages, from pdfinfo (poppler) when installed, else from Ghostscript. The
+-- PDF may come from anywhere, so Ghostscript stays in its sandbox (-dSAFER) and is only
+-- allowed to read that one file.
 local function page_count(pdf, cb)
-  local cmd = { "gs", "-q", "-dNODISPLAY", "-dNOSAFER", "-dBATCH", "-dNOPAUSE" }
-  vim.list_extend(cmd, { "-c", ps_string(pdf) .. " (r) file runpdfbegin pdfpagecount = quit" })
-  vim.system(cmd, { text = true }, function(r)
+  local opts = { text = true, timeout = timeout() }
+  local function ghostscript()
+    local cmd = { "gs", "-q", "-dNODISPLAY", "-dSAFER", "--permit-file-read=" .. pdf, "-dBATCH", "-dNOPAUSE" }
+    vim.list_extend(cmd, { "-c", ps_string(pdf) .. " (r) file runpdfbegin pdfpagecount = quit" })
+    local ok = pcall(vim.system, cmd, opts, function(r)
+      vim.schedule(function()
+        cb(r.code == 0 and tonumber(vim.trim(r.stdout or "")) or nil)
+      end)
+    end)
+    if not ok then
+      cb(nil)
+    end
+  end
+  if vim.fn.executable("pdfinfo") == 0 then
+    return ghostscript()
+  end
+  local ok = pcall(vim.system, { "pdfinfo", pdf }, opts, function(r)
+    local count = r.code == 0 and tonumber(("\n" .. (r.stdout or "")):match("\nPages:%s*(%d+)") or "")
     vim.schedule(function()
-      cb(tonumber(vim.trim(r.stdout or "")))
+      if count then
+        cb(count)
+      else
+        ghostscript()
+      end
     end)
   end)
+  if not ok then
+    ghostscript()
+  end
 end
+
+-- Distinguishes the temporary files of renders running at once, also across Neovim instances.
+local render_serial = 0
 
 local function render_range(st, first, last, cb, dpi)
   dpi = dpi or config().dpi
-  local pattern = ("%s/chunk-%d-%d-%%d.png"):format(st.dir, dpi, first)
+  render_serial = render_serial + 1
+  local tag = ("%d-%d-%d-%d"):format(dpi, first, vim.uv.os_getpid(), render_serial)
+  local pattern = ("%s/chunk-%s-%%d.png"):format(st.dir, tag)
   local cmd = { "gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=png16m", "-r" .. dpi }
   vim.list_extend(cmd, { "-dTextAlphaBits=4", "-dGraphicsAlphaBits=4" })
   vim.list_extend(cmd, { "-dFirstPage=" .. first, "-dLastPage=" .. last, "-o", pattern, st.pdf })
-  run(cmd, function(ok, err)
+  st.jobs = st.jobs or {}
+  local obj
+  obj = run(cmd, function(ok, err)
+    if obj then
+      st.jobs[obj] = nil
+    end
+    -- After a failure (or being stopped) the last page written may be incomplete.
+    local last_written
+    if not ok then
+      for i = last, first, -1 do
+        if exists(pattern:format(i - first + 1)) then
+          last_written = i
+          break
+        end
+      end
+    end
     for i = first, last do
       local chunk = pattern:format(i - first + 1)
-      if exists(chunk) then
+      if i == last_written then
+        vim.fn.delete(chunk)
+      elseif exists(chunk) then
         vim.uv.fs_rename(chunk, page_png(st, i, dpi))
       end
     end
     cb(ok, err)
   end)
+  if obj then
+    st.jobs[obj] = true
+  end
 end
 
 local function win_for(buf)
@@ -269,12 +351,49 @@ local plain_window = {
   spell = false,
 }
 
-local function set_window_options(win, plain)
-  for name, value in pairs(plain_window) do
-    if not plain then
-      value = vim.go[name]
+-- Each window's own values from before it showed pages, to give back when it stops.
+-- `active` while the window shows pages. The values are kept afterwards: Neovim remembers a
+-- buffer's window options and brings the plain ones back with the document, so they can't
+-- be read again then.
+---@type table<number, {active:boolean, values:table<string, any>}>
+local saved_options = {}
+
+local function window_values(win)
+  local values = {}
+  for name in pairs(plain_window) do
+    local ok, value = pcall(vim.api.nvim_get_option_value, name, { scope = "local", win = win })
+    if ok then
+      values[name] = value
     end
-    pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
+  end
+  return values
+end
+
+local function set_window_options(win, plain)
+  local saved = saved_options[win]
+  if plain then
+    if not saved or not (saved.active or vim.deep_equal(window_values(win), plain_window)) then
+      saved = { values = window_values(win) }
+      saved_options[win] = saved
+    end
+    saved.active = true
+    for name, value in pairs(plain_window) do
+      pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
+    end
+    return
+  end
+  if saved and saved.active and vim.api.nvim_win_is_valid(win) then
+    saved.active = false
+    for name, value in pairs(saved.values) do
+      pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
+    end
+  end
+end
+
+-- Gives the windows showing `buf` their options back.
+local function restore_windows(buf)
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    set_window_options(win, false)
   end
 end
 
@@ -286,18 +405,18 @@ local function release(p)
   pcall(p.close, p)
   local img = p.img
   if img and img.sent and not next(img.placements or {}) then
-    pcall(Snacks.image.terminal.request, { a = "d", d = "I", i = img.id })
+    pcall(snacks().image.terminal.request, { a = "d", d = "I", i = img.id })
     img.sent = false
   end
 end
 
 local function place(buf, png, opts)
   -- An image left over from earlier may have been dropped by the terminal; send it again.
-  local ok, img = pcall(Snacks.image.image.new, png)
+  local ok, img = pcall(snacks().image.image.new, png)
   if ok and img.sent and not next(img.placements or {}) then
     img.sent = false
   end
-  return Snacks.image.placement.new(buf, png, opts)
+  return snacks().image.placement.new(buf, png, opts)
 end
 
 local function close_placements(st)
@@ -434,21 +553,28 @@ function M.draw(buf)
     lines = { "  " .. (st.status or "Rendering pages…") }
   else
     local info = win and vim.fn.getwininfo(win)[1]
-    local avail = info and (info.width - info.textoff - 1) or vim.o.columns
+    -- At least one column, even in a split narrower than the sign and number columns.
+    local avail = math.max(1, info and (info.width - info.textoff - 1) or vim.o.columns)
+    local Snacks = snacks()
     local cells = Snacks.image.terminal.size()
     -- Zoom scales the fitted width; pages can't grow past the window (no horizontal scroll).
-    local fit = math.min(avail, config().max_width)
+    local fit = math.max(1, math.min(avail, config().max_width))
     st.zoom = math.min(st.zoom, avail / fit)
     local width = math.max(20, math.min(avail, math.floor(fit * st.zoom)))
     for i = 1, st.count do
       local png = page_png(st, i)
       local w, h, dpi = width, nil, config().dpi
+      -- A damaged image has no usable size; it stays a placeholder instead.
+      local ok, dim = false, nil
       if st.rendered[i] then
-        local dim = Snacks.image.util.dim(png)
+        ok, dim = pcall(Snacks.image.util.dim, png)
+        ok = ok and type(dim) == "table" and (dim.width or 0) > 0 and (dim.height or 0) > 0
+      end
+      if ok then
         -- Never wider than snacks' idea of the image's natural size, or it would draw it smaller.
         local natural = math.floor(dim.width / snacks_dpi(png) * 96 * cells.scale / cells.cell_width)
-        w = math.min(w, natural)
-        h = math.ceil(w * dim.height / dim.width * cells.cell_width / cells.cell_height)
+        w = math.max(1, math.min(w, natural))
+        h = math.max(1, math.ceil(w * dim.height / dim.width * cells.cell_width / cells.cell_height))
         -- Resolution that gives about one image pixel per screen pixel at this width.
         local needed = w * cells.cell_width / (dim.width / config().dpi)
         if needed > dpi * 1.15 then
@@ -467,7 +593,7 @@ function M.draw(buf)
         end
         st.layout[i] = { header = header, first = header + 1, last = header + h, width = w, offset = offset, dpi = dpi }
       else
-        lines[#lines + 1] = pad .. "rendering…"
+        lines[#lines + 1] = pad .. (st.rendered[i] and "(this page could not be shown)" or "rendering…")
       end
       lines[#lines + 1] = ""
     end
@@ -538,6 +664,9 @@ local function render_all(buf, st)
       next_job, running = next_job + 1, running + 1
       render_range(st, job[1], job[2], function(ok, err)
         running = running - 1
+        if st.closed then
+          return
+        end
         if not ok and not st.warned then
           st.warned = true
           vim.notify("docview: Ghostscript failed: " .. err, vim.log.levels.WARN)
@@ -556,14 +685,19 @@ end
 --- Shows `path` as page images in `buf`. `on_fail(reason)` is called if that is not possible.
 function M.show(buf, path, on_fail)
   M.stop(buf)
+  local dir, err = cache_dir(path)
+  if not dir then
+    return on_fail(err)
+  end
   local st = {
     source = path,
-    dir = cache_dir(path),
+    dir = dir,
     rendered = {},
     layout = {},
     placed = {},
     placed_at = {},
     sharpening = {},
+    jobs = {},
     zoom = 1,
     status = "Rendering pages…",
   }
@@ -608,13 +742,30 @@ function M.show(buf, path, on_fail)
       M.draw(buf)
     end,
   })
+  -- Leaving its last window (`:e other`, `:bnext`, a picker): the window gets its options
+  -- back, and the images leave the terminal until the buffer is shown again.
+  vim.api.nvim_create_autocmd("BufWinLeave", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      local win = vim.api.nvim_get_current_win()
+      if vim.api.nvim_win_get_buf(win) == buf then
+        set_window_options(win, false)
+      end
+      close_placements(st)
+    end,
+  })
 end
 
 --- Converts `path` to PDF if needed, then calls `cb(ready)`; `ready` is true when it was
 --- already converted (or is a PDF), so `M.show` can draw pages without waiting.
 --- Used by picker previews, whose conversions replace each other while queued.
 function M.prepare(path, cb)
-  local st = { source = path, dir = cache_dir(path) }
+  local dir = cache_dir(path)
+  if not dir then
+    return
+  end
+  local st = { source = path, dir = dir }
   local cached = vim.fn.fnamemodify(path, ":e"):lower() == "pdf" or exists(st.dir .. "/document.pdf")
   if cached then
     return cb(true)
@@ -626,16 +777,23 @@ function M.prepare(path, cb)
   end, true)
 end
 
+-- Coalesces scroll and resize updates per buffer into one per event loop tick. A resize
+-- usually also scrolls; "draw" (which syncs too) then wins over "sync".
+---@type table<number, "sync"|"draw">
 local pending = {}
-local function schedule(buf, fn)
+local function schedule(buf, action)
   if pending[buf] then
+    if action == "draw" then
+      pending[buf] = "draw"
+    end
     return
   end
-  pending[buf] = true
+  pending[buf] = action
   vim.schedule(function()
+    local todo = pending[buf]
     pending[buf] = nil
     if vim.api.nvim_buf_is_valid(buf) then
-      fn(buf)
+      M[todo](buf)
     end
   end)
 end
@@ -645,7 +803,7 @@ vim.api.nvim_create_autocmd("WinScrolled", {
   callback = function()
     for buf in pairs(M.state) do
       if win_for(buf) then
-        schedule(buf, M.sync)
+        schedule(buf, "sync")
       end
     end
   end,
@@ -657,9 +815,28 @@ vim.api.nvim_create_autocmd("WinResized", {
     for _, win in ipairs(vim.v.event.windows or {}) do
       local buf = vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win)
       if buf and M.state[buf] then
-        schedule(buf, M.draw)
+        schedule(buf, "draw")
       end
     end
+  end,
+})
+
+local windows = vim.api.nvim_create_augroup("docview.pages.windows", { clear = true })
+-- A window that showed pages and now shows another buffer, however it got there (also
+-- when the document stays visible in another window, which skips BufWinLeave).
+vim.api.nvim_create_autocmd("BufWinEnter", {
+  group = windows,
+  callback = function(ev)
+    local win = vim.api.nvim_get_current_win()
+    if saved_options[win] and saved_options[win].active and not M.state[ev.buf] then
+      set_window_options(win, false)
+    end
+  end,
+})
+vim.api.nvim_create_autocmd("WinClosed", {
+  group = windows,
+  callback = function(ev)
+    saved_options[tonumber(ev.match)] = nil
   end,
 })
 
@@ -670,13 +847,14 @@ function M.stop(buf)
     return
   end
   st.closed = true
+  for obj in pairs(st.jobs or {}) do
+    pcall(obj.kill, obj, "sigterm")
+  end
+  st.jobs = {}
   close_placements(st)
   M.state[buf] = nil
   vim.api.nvim_clear_autocmds({ group = group, buffer = buf })
-  local win = win_for(buf)
-  if win then
-    set_window_options(win, false)
-  end
+  restore_windows(buf)
 end
 
 --- Zooms by `delta` (0.2 = 20%); 0 fits the page to the window again.
