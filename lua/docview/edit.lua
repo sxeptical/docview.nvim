@@ -42,12 +42,15 @@ local function exec(cmd, cwd)
   return r.stdout
 end
 
-local function csv_field(v)
-  if v:find('[,"\n\r]') or v:match("^%s") or v:match("%s$") then
+--- A cell as a CSV field, quoted when it would otherwise read back differently (also a
+--- value that looks like a sheet header).
+function M.csv_field(v)
+  if v:find('[,"\n\r]') or v:match("^%s") or v:match("%s$") or v:match(sheet_marker) then
     return '"' .. v:gsub('"', '""') .. '"'
   end
   return v
 end
+local csv_field = M.csv_field
 
 local function xlsx_to_csv(path)
   local sheets, err = require("docview.ooxml").xlsx_sheets(path, { formulas = true })
@@ -75,8 +78,10 @@ local function xlsx_to_csv(path)
   return lines
 end
 
--- Parses the edit buffer back into sheets; quoted fields may span lines.
-local function csv_to_sheets(lines)
+--- Parses the edit buffer back into sheets ({ name, rows = { { values... } } }); quoted
+--- fields may span lines. As in RFC 4180, a quote only starts a quoted field at the
+--- beginning of a field, so `5" pipe` stays as typed.
+function M.csv_to_sheets(lines)
   local sheets, sheet = {}, nil
   local row, field, in_quotes = {}, {}, false
   local function finish_field()
@@ -113,7 +118,7 @@ local function csv_to_sheets(lines)
           else
             field[#field + 1] = ch
           end
-        elseif ch == '"' then
+        elseif ch == '"' and #field == 0 then
           in_quotes = true
         elseif ch == "," then
           finish_field()
@@ -149,9 +154,11 @@ local function csv_to_sheets(lines)
   end
   return sheets
 end
+local csv_to_sheets = M.csv_to_sheets
 
+-- One per document and Neovim instance, so two instances editing it don't share files.
 local function workdir(path)
-  local dir = vim.fn.stdpath("cache") .. "/docview/edit/" .. vim.fn.sha256(path):sub(1, 16)
+  local dir = ("%s/edit/%s-%d"):format(require("docview.cache").root(), vim.fn.sha256(path):sub(1, 16), vim.uv.os_getpid())
   vim.fn.delete(dir, "rf")
   vim.fn.mkdir(dir, "p")
   return dir
@@ -206,17 +213,26 @@ end
 
 -- pandoc copies every image in the style template into the new file, so a template that
 -- still holds the document's own images would duplicate them on each save. Keep only the
--- images headers and footers use.
+-- images headers and footers use. Returns nil and an error when the copy fails.
 local function make_reference(s)
   local ref = s.dir .. "/reference." .. s.ext
-  vim.uv.fs_copyfile(s.source, ref)
+  local copied, err = vim.uv.fs_copyfile(s.source, ref)
+  if not copied then
+    return nil, err
+  end
   if s.ext ~= "docx" then
-    return
+    return true
+  end
+  if vim.fn.executable("unzip") == 0 or vim.fn.executable("zip") == 0 then
+    -- The copy still keeps the styles; only its images can't be taken out.
+    notify("zip and unzip are not installed, so images may be duplicated on each save ("
+      .. require("docview.install").hint("zip") .. ")", vim.log.levels.WARN)
+    return true
   end
   local function read(member)
-    return vim.system({ "unzip", "-p", ref, member }, { text = true }):wait().stdout or ""
+    return exec({ "unzip", "-p", ref, member }) or ""
   end
-  local listing = vim.system({ "unzip", "-Z1", ref }, { text = true }):wait().stdout or ""
+  local listing = exec({ "unzip", "-Z1", ref }) or ""
   local keep = {}
   for member in listing:gmatch("[^\n]+") do
     if member:match("^word/_rels/header%d*%.xml%.rels$") or member:match("^word/_rels/footer%d*%.xml%.rels$") then
@@ -232,8 +248,9 @@ local function make_reference(s)
     end
   end
   if #drop > 0 then
-    vim.system(vim.list_extend({ "zip", "-q", "-d", ref }, drop)):wait()
+    exec(vim.list_extend({ "zip", "-q", "-d", ref }, drop))
   end
+  return true
 end
 
 --- A spreadsheet as the CSV text edit mode shows (used to compare versions).
@@ -255,8 +272,9 @@ local function refresh_preview(s)
       vim.bo[pbuf].modifiable = false
     end
   end)
-  -- Each save makes a new cache entry; drop the one the preview no longer shows.
-  if old and pages.state[pbuf] and pages.state[pbuf].dir ~= old then
+  -- Each save makes a new cache entry; drop the one the preview no longer shows (unless
+  -- another window still shows that version).
+  if old and pages.state[pbuf] and pages.state[pbuf].dir ~= old and not pages.in_use(old) then
     vim.fn.delete(old, "rf")
   end
 end
@@ -267,7 +285,8 @@ local function open_preview(s, buf)
     return
   end
   local pbuf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_name(pbuf, "docview-preview://" .. s.source)
+  -- The name is only a label; another buffer may already have it.
+  pcall(vim.api.nvim_buf_set_name, pbuf, "docview-preview://" .. s.source)
   vim.bo[pbuf].bufhidden = "wipe"
   vim.bo[pbuf].filetype = "docview"
   vim.b[pbuf].docview = { source = s.source, view = "preview" }
@@ -291,18 +310,33 @@ function M.save(buf, target)
     return notify("no changes to save")
   end
 
-  if target ~= s.source and not M.formats[ext] then
+  local fmt = M.formats[ext]
+  if target ~= s.source and not fmt then
     -- `:w notes.md` or `:w data.csv`: write the buffer as it is.
-    vim.fn.writefile(lines, target)
+    local ok, err = pcall(vim.fn.writefile, lines, target)
+    if not ok then
+      return notify("not written: " .. tostring(err), vim.log.levels.ERROR)
+    end
     return notify("wrote " .. vim.fn.fnamemodify(target, ":~:."))
+  end
+  if fmt.kind ~= s.fmt.kind then
+    -- Markdown can't become a spreadsheet, nor CSV a document.
+    local text, into, own = "Markdown", "a spreadsheet", "md"
+    if s.fmt.kind == "csv" then
+      text, into, own = "CSV", "a document", "csv"
+    end
+    return notify(("not saved: %s can't become %s (.%s); :w name.%s writes the %s as it is"):format(text, into, ext, own, text), vim.log.levels.ERROR)
   end
 
   -- Build next to the target so the final rename is atomic.
   local tmp = ("%s/.%s.docview-%d.%s"):format(vim.fn.fnamemodify(target, ":h"), vim.fn.fnamemodify(target, ":t"), vim.uv.os_getpid(), ext)
-  local ok, err = build(s, lines, ext, tmp)
+  local built, ok, err = pcall(build, s, lines, ext, tmp)
+  if not built then
+    ok, err = false, ok
+  end
   if not ok then
     vim.fn.delete(tmp)
-    return notify("not saved: " .. (err or "conversion failed"), vim.log.levels.ERROR)
+    return notify("not saved: " .. tostring(err or "conversion failed"), vim.log.levels.ERROR)
   end
 
   -- Keep the version about to be overwritten (also when `:w other.docx` replaces a file).
@@ -376,7 +410,10 @@ function M.start(buf)
 
   local s = { source = path, ext = ext, fmt = fmt, dir = workdir(path) }
   if fmt.reference then
-    make_reference(s)
+    local ok, rerr = make_reference(s)
+    if not ok then
+      return notify("could not open for editing: could not copy the document: " .. tostring(rerr), vim.log.levels.ERROR)
+    end
   end
   local lines, err = to_text(s)
   if not lines then

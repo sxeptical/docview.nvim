@@ -69,7 +69,7 @@ function M.docx(path)
   end
 
   local lines, para, prefix = {}, {}, ""
-  local in_text, cell_depth, row = false, 0, {}
+  local in_text, in_tabs, cell_depth, row = false, false, 0, {}
 
   local function end_paragraph()
     local text = M.unescape(table.concat(para))
@@ -91,7 +91,10 @@ function M.docx(path)
       end
     elseif name == "w:numPr" and close == "" and prefix == "" then
       prefix = "- "
-    elseif name == "w:tab" and attrs == "/" then
+    elseif name == "w:tabs" then
+      -- Tab stops of a paragraph's style (<w:tabs><w:tab w:pos=…/></w:tabs>), not tabs in its text.
+      in_tabs = close == "" and not selfclose
+    elseif name == "w:tab" and close == "" and not in_tabs then
       para[#para + 1] = "\t"
     elseif (name == "w:br" or name == "w:cr") and close == "" then
       para[#para + 1] = cell_depth > 0 and " " or "\n"
@@ -104,10 +107,14 @@ function M.docx(path)
         lines[#lines + 1] = ""
       end
     elseif name == "w:tc" then
-      if close == "/" then
-        row[#row + 1] = vim.trim(end_paragraph())
+      if selfclose then
+        row[#row + 1] = ""
+      else
+        if close == "/" then
+          row[#row + 1] = vim.trim(end_paragraph())
+        end
+        cell_depth = cell_depth + (close == "/" and -1 or 1)
       end
-      cell_depth = cell_depth + (close == "/" and -1 or 1)
     elseif name == "w:tr" and close == "/" then
       lines[#lines + 1] = "| " .. table.concat(row, " | ") .. " |"
       row = {}
@@ -126,7 +133,7 @@ local function paragraphs_text(xml)
   for close, name, attrs, text in tokens(xml) do
     if name == "a:t" and close == "" and attrs:sub(-1) ~= "/" then
       para[#para + 1] = text
-    elseif name == "a:br" then
+    elseif name == "a:br" and close == "" then
       para[#para + 1] = "\n"
     elseif name == "a:p" and (close == "/" or attrs:sub(-1) == "/") then
       lines[#lines + 1] = M.unescape(table.concat(para))
@@ -332,9 +339,23 @@ local function column_letters(n)
   return s
 end
 
+--- Whether a cell value is written as a number. Leading zeros (postcodes, phone numbers,
+--- IDs) stay text so they aren't lost, and so do whole numbers longer than the 15 digits
+--- a spreadsheet keeps (order and tracking numbers), which would lose their last digits.
+function M.is_number(v)
+  local mantissa = v:match("^(.-)[eE][%+%-]?%d+$") or v
+  local whole = mantissa:match("^%-?(%d+)$")
+  if not (whole or mantissa:match("^%-?%d*%.%d+$")) or v:match("^%-?0%d") then
+    return false
+  end
+  return not (whole and mantissa == v and #whole > 15)
+end
+
 --- Writes a minimal .xlsx with the given sheets ({ name, rows = { { values... } } }).
 --- Numbers and TRUE/FALSE become typed cells; everything else is text.
 function M.write_xlsx(out, sheets)
+  -- zip runs in the temporary folder, which a relative path would point into.
+  out = vim.fn.fnamemodify(out, ":p")
   local dir = vim.fn.tempname()
   local function write(name, content)
     local file = dir .. "/" .. name
@@ -354,11 +375,9 @@ function M.write_xlsx(out, sheets)
       for c, v in ipairs(values) do
         if v ~= "" then
           local ref = column_letters(c) .. r
-          local numeric = v:match("^%-?%d+%.?%d*$") or v:match("^%-?%d*%.%d+$") or v:match("^%-?%d+%.?%d*[eE][%+%-]?%d+$")
-          -- Leading zeros (postcodes, phone numbers, IDs) stay text so they aren't lost.
           if #v > 1 and v:sub(1, 1) == "=" then
             cells[#cells + 1] = ('<c r="%s"><f>%s</f></c>'):format(ref, xml_escape(v:sub(2)))
-          elseif numeric and not v:match("^%-?0%d") then
+          elseif M.is_number(v) then
             cells[#cells + 1] = ('<c r="%s"><v>%s</v></c>'):format(ref, v)
           elseif v == "TRUE" or v == "FALSE" then
             cells[#cells + 1] = ('<c r="%s" t="b"><v>%d</v></c>'):format(ref, v == "TRUE" and 1 or 0)
