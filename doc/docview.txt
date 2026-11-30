@@ -278,7 +278,9 @@ to install on your system.
 LibreOffice is found as `soffice` or `libreoffice`, under /opt/libreofficeX.Y
 when installed from libreoffice.org (the newest version wins), or as the
 macOS app. When pandoc, antiword or catdoc are missing or can't read a file,
-LibreOffice also supplies the text of Word, ODT and RTF documents.
+LibreOffice also supplies the text of Word, ODT and RTF documents. With
+poppler installed, `pdfinfo` counts the pages of a PDF; otherwise Ghostscript
+does, in its -dSAFER sandbox.
 
 ==============================================================================
 12. TROUBLESHOOTING                                  *docview-troubleshooting*

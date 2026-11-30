@@ -40,7 +40,8 @@ takes to convert it; after that it is cached and its pages show at once.
 
 Press `i` (or `:DocviewEdit`) in a Word, ODT, RTF or Excel document to edit it. `:w`
 saves back to the original file, with the real pages in a split on the right that refresh
-on every save. `:e` returns to the viewer.
+on every save. `:e` returns to the viewer (`:e!` drops unsaved edits); `:DocviewToggle` and
+`:DocviewReload` are refused while editing, so they can't discard edits.
 
 | Format                   | Edited as | Kept on save                                                                 | Lost on save                                                                                   |
 | ------------------------ | --------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -51,7 +52,14 @@ on every save. `:e` returns to the viewer.
 `:w notes.md` or `:w data.csv` writes the Markdown/CSV itself; `:w copy.docx` saves a converted copy
 (documents as `.docx` `.odt` `.rtf`, spreadsheets as `.xlsx`).
 
+In the CSV, cells holding a comma, a double quote or a line break, starting or ending with
+a space, or looking like a `### Sheet:` line are written in double quotes; a quote in the
+middle of an unquoted cell is kept as typed. Whole numbers longer than 15 digits (order
+or tracking numbers) and numbers with leading zeros are saved as text, so no digits are lost.
+
 Editing Word, ODT and RTF needs [pandoc](https://pandoc.org); editing spreadsheets needs `zip` and `unzip`.
+Word files can be edited without `zip` and `unzip`, but their images may then be
+duplicated on each save.
 
 ## Version history
 
@@ -93,9 +101,9 @@ else in the cache.
 | Format              | Converters, in order of preference                  |
 | ------------------- | --------------------------------------------------- |
 | `.pdf`              | `pdftotext` → `mutool` → macOS PDFKit (built in)    |
-| `.docx`             | `pandoc` → `textutil` (macOS) → built-in reader     |
-| `.doc`              | `textutil` → `antiword` → `catdoc`                  |
-| `.odt` `.rtf`       | `pandoc` → `textutil`                               |
+| `.docx`             | `pandoc` → `textutil` (macOS) → built-in reader → LibreOffice |
+| `.doc`              | `textutil` → `antiword` → `catdoc` → LibreOffice    |
+| `.odt` `.rtf`       | `pandoc` → `textutil` → LibreOffice                 |
 | `.epub`             | `pandoc`                                            |
 | `.pptx` `.xlsx`     | built-in reader (needs only `unzip`)                |
 
@@ -117,10 +125,11 @@ install on your system.
 | Arch            | `sudo pacman -S ghostscript libreoffice-fresh pandoc-cli poppler antiword zip unzip`       |
 | openSUSE        | `sudo zypper install ghostscript libreoffice pandoc-cli poppler-tools zip unzip`           |
 
-LibreOffice is found as `soffice` or `libreoffice`, or under `/opt/libreofficeX.Y` when
-installed from libreoffice.org (the newest version wins). When pandoc, antiword or catdoc
-are missing or can't read a file, LibreOffice also supplies the text of Word, ODT and RTF
-documents.
+LibreOffice is found as `soffice` or `libreoffice`, under `/opt/libreofficeX.Y` when
+installed from libreoffice.org (the newest version wins), or as the macOS app. When pandoc,
+antiword or catdoc are missing or can't read a file, LibreOffice also supplies the text of
+Word, ODT and RTF documents. With poppler installed, `pdfinfo` counts the pages of a PDF;
+otherwise Ghostscript does, in its `-dSAFER` sandbox.
 
 Tested on Debian 13 and Ubuntu 22.04. Older distributions work with some limits:
 
@@ -192,7 +201,7 @@ require("docview").setup({
   },
   pdf_layout = true, -- pdftotext -layout keeps columns and tables aligned (text view)
   pandoc_args = { "--to=gfm-raw_html", "--wrap=auto", "--columns=100" },
-  timeout = 60000,
+  timeout = 60000, -- ms before a converter (also LibreOffice and Ghostscript for pages) is given up on
   keymaps = { -- false disables one
     edit = "i",
     history = "gh",
