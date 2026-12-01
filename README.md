@@ -167,6 +167,7 @@ Everything in this README is also in `:help docview`.
 | `gh`                   | Earlier versions (`:DocviewHistory`)               |
 | `<Tab>`                | Switch between pages and text (`:DocviewToggle`)   |
 | `]p` / `[p`            | Next / previous page (takes a count)               |
+| `gp`                   | Go to page N; `gp` alone asks (`:DocviewPage`)     |
 | `+` / `-` / `=`        | Zoom in / out / fit to window (page view)          |
 | `gO`                   | Open the file in its default app (`:DocviewOpen`)  |
 | `:DocviewReload`       | Re-convert (e.g. after the file changed)           |
@@ -211,6 +212,7 @@ require("docview").setup({
     history = "gh",
     next_page = "]p",
     prev_page = "[p",
+    goto_page = "gp",
     open_external = "gO",
     toggle_view = "<Tab>",
     zoom_in = "+",

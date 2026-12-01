@@ -56,6 +56,7 @@ M.config = {
     history = "gh",
     next_page = "]p",
     prev_page = "[p",
+    goto_page = "gp",
     open_external = "gO",
     toggle_view = "<Tab>",
     zoom_in = "+",
@@ -65,6 +66,9 @@ M.config = {
 }
 
 local group = vim.api.nvim_create_augroup("docview", { clear = true })
+
+-- Page headers look the same in both views; in the page view they are centred.
+local page_pattern = [[^\s*── Page \d\+ of \d\+ ──]]
 
 local function has(bin)
   return vim.fn.executable(bin) == 1
@@ -383,8 +387,6 @@ function M.set_keymaps(buf, skip)
   map(km.history, function()
     require("docview.history").pick()
   end, "Earlier versions")
-  -- Page headers look the same in both views; in the page view they are centred.
-  local page_pattern = [[^\s*── Page \d\+ of \d\+ ──]]
   map(km.next_page, function()
     for _ = 1, vim.v.count1 do
       vim.fn.search(page_pattern, "W")
@@ -397,6 +399,9 @@ function M.set_keymaps(buf, skip)
     end
     vim.cmd("normal! zt")
   end, "Previous page")
+  map(km.goto_page, function()
+    M.goto_page(vim.v.count > 0 and vim.v.count or nil)
+  end, "Go to page")
   map(km.open_external, M.open_external, "Open in default application")
   map(km.toggle_view, M.toggle, "Switch between pages and text")
   map(km.zoom_in, function()
@@ -563,6 +568,38 @@ local function viewer_state(action)
   else
     return state
   end
+end
+
+--- Goes to page `page` of the current document, following its "── Page N of M ──"
+--- headers (they are laid out for every page in the page view, and only PDFs have
+--- them in the text view). Without a page (no count, no command argument) it asks.
+function M.goto_page(page)
+  -- Only a missing page (no count, no command argument) asks; "x" is an error.
+  if page == nil then
+    local ok, answer = pcall(vim.fn.input, "Go to page: ")
+    -- An empty answer, or Ctrl-C, is a change of mind rather than an error.
+    if not ok or answer == "" then
+      return
+    end
+    page = answer
+  end
+  local given = page
+  page = tonumber(page)
+  if not page or page < 1 or page % 1 ~= 0 then
+    return vim.notify("docview: not a page number: " .. tostring(given), vim.log.levels.WARN)
+  end
+  -- The header is there even before the page is rendered; WinScrolled, like after
+  -- ]p, brings it onto the screen once the jump has moved the view.
+  if vim.fn.search(([[^\s*── Page %d of \d\+ ──]]):format(page), "w") == 0 then
+    local header = vim.fn.search(page_pattern, "wcn")
+    local total = header > 0 and tonumber(vim.fn.getline(header):match("of (%d+)"))
+    return vim.notify(
+      total and ("docview: no page %d; the document has %d pages"):format(page, total)
+        or "docview: no page headers in this view (the text view has them for PDFs only)",
+      vim.log.levels.WARN
+    )
+  end
+  vim.cmd("normal! zt")
 end
 
 function M.toggle()

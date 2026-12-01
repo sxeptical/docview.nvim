@@ -30,6 +30,10 @@ vim.api.nvim_create_user_command("DocviewToggle", function()
   require("docview").toggle()
 end, { desc = "Switch between page images and text" })
 
+vim.api.nvim_create_user_command("DocviewPage", function(o)
+  require("docview").goto_page(o.fargs[1])
+end, { nargs = "?", desc = "Go to a page of the current document; without a number, it asks for one" })
+
 -- Without !, the cleanup that runs after startup; with !, that and then everything else not in use.
 local function clear_cache(bang)
   local cache = require("docview.cache")

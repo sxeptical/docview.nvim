@@ -175,6 +175,12 @@ give Markdown output for Word documents and layout-preserving PDF text.
 :DocviewToggle          Switch between page images and text. Refused while
                         editing and in the edit preview.
 
+                                                                 *:DocviewPage*
+:DocviewPage [number]   Go to a page of the current document by its "── Page
+                        N of M ──" header; without a number it asks for
+                        one. The page view has a header for every page; in
+                        the text view only PDFs do.
+
                                                                 *:DocviewOpen*
 :DocviewOpen            Open the file in its default application.
 
@@ -211,6 +217,8 @@ false in `keymaps` (see |docview-options|).
   gh             Earlier versions (|:DocviewHistory|)
   <Tab>          Switch between pages and text (|:DocviewToggle|)
   ]p / [p        Next / previous page (takes a count)
+  gp             Go to a page: with a count that page, without one a
+                 prompt (|:DocviewPage|)
   + / - / =      Zoom in / out / fit to window (page view)
   gO             Open the file in its default app (|:DocviewOpen|)
 
@@ -254,6 +262,7 @@ defaults: >lua
         history = "gh",
         next_page = "]p",
         prev_page = "[p",
+        goto_page = "gp",
         open_external = "gO",
         toggle_view = "<Tab>",
         zoom_in = "+",

@@ -52,3 +52,58 @@ test("text_lines splits PDF pages", function()
   local lines = docview.text_lines("/x/doc.pdf", "pdf", "one\ftwo\f", { ft = "text" })
   eq({ "── Page 1 of 2 ──", "one", "", "── Page 2 of 2 ──", "two" }, lines)
 end)
+
+-- A buffer with the page headers of a three-page document; the cursor is on line 1.
+local function pages_buffer()
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  local lines = {}
+  for i = 1, 3 do
+    lines[#lines + 1] = ("── Page %d of 3 ──"):format(i)
+    lines[#lines + 1] = "text of page " .. i
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  return buf
+end
+
+test("goto_page lands on a page's header, in either direction", function()
+  pages_buffer()
+  docview.goto_page(3)
+  eq(5, vim.api.nvim_win_get_cursor(0)[1])
+  -- The page already on screen: its header, without moving away.
+  docview.goto_page(3)
+  eq(5, vim.api.nvim_win_get_cursor(0)[1])
+  -- Backwards from there wraps around to the first page.
+  docview.goto_page(1)
+  eq(1, vim.api.nvim_win_get_cursor(0)[1])
+  -- A string, as :DocviewPage passes it, works the same.
+  docview.goto_page("2")
+  eq(3, vim.api.nvim_win_get_cursor(0)[1])
+end)
+
+test("goto_page says what went wrong", function()
+  pages_buffer()
+  docview.goto_page(2)
+  -- A page the document doesn't have: how many there are, and no move.
+  local seen = notifications(function()
+    docview.goto_page(9)
+  end)
+  eq(vim.log.levels.WARN, seen[1].level)
+  truthy(seen[1].msg:find("3 pages", 1, true), seen[1].msg)
+  eq(3, vim.api.nvim_win_get_cursor(0)[1])
+  -- Not a page number at all.
+  seen = notifications(function()
+    docview.goto_page("many")
+  end)
+  eq(vim.log.levels.WARN, seen[1].level)
+  truthy(seen[1].msg:find("not a page number", 1, true), seen[1].msg)
+  -- A buffer with no headers (the text view of a document that isn't a PDF).
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# Title", "", "no page headers here" })
+  seen = notifications(function()
+    docview.goto_page(2)
+  end)
+  eq(vim.log.levels.WARN, seen[1].level)
+  truthy(seen[1].msg:find("no page headers", 1, true), seen[1].msg)
+end)
