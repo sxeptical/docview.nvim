@@ -352,52 +352,6 @@ local plain_window = {
   spell = false,
 }
 
--- Each window's own values from before it showed pages, to give back when it stops.
--- `active` while the window shows pages. The values are kept afterwards: Neovim remembers a
--- buffer's window options and brings the plain ones back with the document, so they can't
--- be read again then.
----@type table<number, {active:boolean, values:table<string, any>}>
-local saved_options = {}
-
-local function window_values(win)
-  local values = {}
-  for name in pairs(plain_window) do
-    local ok, value = pcall(vim.api.nvim_get_option_value, name, { scope = "local", win = win })
-    if ok then
-      values[name] = value
-    end
-  end
-  return values
-end
-
-local function set_window_options(win, plain)
-  local saved = saved_options[win]
-  if plain then
-    if not saved or not (saved.active or vim.deep_equal(window_values(win), plain_window)) then
-      saved = { values = window_values(win) }
-      saved_options[win] = saved
-    end
-    saved.active = true
-    for name, value in pairs(plain_window) do
-      pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
-    end
-    return
-  end
-  if saved and saved.active and vim.api.nvim_win_is_valid(win) then
-    saved.active = false
-    for name, value in pairs(saved.values) do
-      pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
-    end
-  end
-end
-
--- Gives the windows showing `buf` their options back.
-local function restore_windows(buf)
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    set_window_options(win, false)
-  end
-end
-
 -- Closes a page's placement. Once an image has no placements left it is freed in the
 -- terminal too: kitty keeps at most 320 MB of images and silently drops old unused ones
 -- when that fills up (which zooming does quickly), while snacks would assume they are
@@ -614,9 +568,7 @@ function M.draw(buf)
     vim.bo[buf].modified = false
     st.dirty_from = math.min(st.dirty_from or math.huge, from)
   end
-  if win then
-    set_window_options(win, true)
-  end
+  require("docview.winopts").claim(buf, plain_window)
   if st.target_page and st.count then
     if win then
       local page = math.min(st.target_page, st.count)
@@ -770,16 +722,12 @@ function M.show(buf, path, on_fail, page)
       M.draw(buf)
     end,
   })
-  -- Leaving its last window (`:e other`, `:bnext`, a picker): the window gets its options
-  -- back, and the images leave the terminal until the buffer is shown again.
+  -- Leaving its last window (`:e other`, `:bnext`, a picker): the images leave the terminal
+  -- until the buffer is shown again.
   vim.api.nvim_create_autocmd("BufWinLeave", {
     group = group,
     buffer = buf,
     callback = function()
-      local win = vim.api.nvim_get_current_win()
-      if vim.api.nvim_win_get_buf(win) == buf then
-        set_window_options(win, false)
-      end
       close_placements(st)
     end,
   })
@@ -868,25 +816,6 @@ vim.api.nvim_create_autocmd("WinResized", {
   end,
 })
 
-local windows = vim.api.nvim_create_augroup("docview.pages.windows", { clear = true })
--- A window that showed pages and now shows another buffer, however it got there (also
--- when the document stays visible in another window, which skips BufWinLeave).
-vim.api.nvim_create_autocmd("BufWinEnter", {
-  group = windows,
-  callback = function(ev)
-    local win = vim.api.nvim_get_current_win()
-    if saved_options[win] and saved_options[win].active and not M.state[ev.buf] then
-      set_window_options(win, false)
-    end
-  end,
-})
-vim.api.nvim_create_autocmd("WinClosed", {
-  group = windows,
-  callback = function(ev)
-    saved_options[tonumber(ev.match)] = nil
-  end,
-})
-
 --- Stops rendering and removes the page images; the buffer keeps its lines.
 function M.stop(buf)
   local st = M.state[buf]
@@ -901,7 +830,7 @@ function M.stop(buf)
   close_placements(st)
   M.state[buf] = nil
   vim.api.nvim_clear_autocmds({ group = group, buffer = buf })
-  restore_windows(buf)
+  require("docview.winopts").release(buf)
 end
 
 --- Zooms by `delta` (0.2 = 20%); 0 fits the page to the window again.

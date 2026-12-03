@@ -1,0 +1,159 @@
+local markdown = require("docview.markdown")
+
+local function render(text, width, reflow)
+  return (markdown.render(vim.split(vim.trim(text), "\n"), { width = width or 80, reflow = reflow ~= false }))
+end
+
+local function shown(text, opts)
+  return table.concat(vim.tbl_map(function(tok)
+    return tok.text
+  end, markdown.inline(text, opts)))
+end
+
+test("inline markup goes, text that looks like it stays", function()
+  eq("bold, italic, both, gone, code", shown("**bold**, *italic*, ***both***, ~~gone~~, `code`"))
+  eq("a link and me@x.org", shown('a [link](https://x.org/a_(b) "title") and <me@x.org>'))
+  eq("[image: A *] [image]", shown("![A \\*](a.png) ![](b.png)"))
+  eq("note[1]", shown("note[^1]"))
+  eq("snake_case_name 2 * 3 * 4 [TBD] a < b & c", shown("snake_case_name 2 * 3 * 4 \\[TBD\\] a \\< b &amp; c"))
+  eq("$a*b*c$ costs $5 and $6", shown("$a*b*c$ costs $5 and $6"))
+  eq("* not closed and [brackets] and `tick", shown("* not closed and [brackets] and `tick"))
+end)
+
+test("tokens cover the source without gaps", function()
+  local src = "A **b *c* [d](e)** `f` \\* &lt; <g:h> ![i](j){width=1} [^k]"
+  for _, opts in ipairs({ {}, { edit = true }, { edit = true, treesitter = true } }) do
+    local at = 1
+    for _, tok in ipairs(markdown.inline(src, opts)) do
+      eq(at, tok.s)
+      at = tok.e + 1
+    end
+    eq(#src + 1, at)
+  end
+end)
+
+test("markup and wide characters in cells don't move the columns", function()
+  eq({
+    "╭──────────┬───────┬───────╮",
+    "│ Item     │ Price │ Notes │",
+    "├──────────┼───────┼───────┤",
+    "│ Apple    │  1.20 │ shop  │",
+    "│ 北京市场 │ 12.50 │ a | b │",
+    "╰──────────┴───────┴───────╯",
+  }, render([[
+| Item | Price | Notes |
+|:--|--:|:-:|
+| **Apple** | 1.20 | [shop](https://example.com/a/long/address) |
+| 北京市场 | 12.50 | a \| b |]]))
+end)
+
+test("a table wider than the window wraps in its cells", function()
+  local out = render("| Feature | Description |\n|---|---|\n| Wide | one two three four five six |\n| Short | ok |", 30)
+  eq({
+    "╭─────────┬───────────────╮",
+    "│ Feature │ Description   │",
+    "╞═════════╪═══════════════╡",
+    "│ Wide    │ one two three │",
+    "│         │ four five six │",
+    "├─────────┼───────────────┤",
+    "│ Short   │ ok            │",
+    "╰─────────┴───────────────╯",
+  }, out)
+end)
+
+test("grid tables hold paragraphs and lists", function()
+  eq({
+    "╭───────┬─────────╮",
+    "│ Name  │ Steps   │",
+    "╞═══════╪═════════╡",
+    "│ Multi │ First.  │",
+    "│       │         │",
+    "│       │ Second. │",
+    "├───────┼─────────┤",
+    "│ List  │ • one   │",
+    "│       │ • two   │",
+    "╰───────┴─────────╯",
+  }, render([[
++----------+---------------+
+| Name     | Steps         |
++==========+===============+
+| Multi    | First.        |
+|          |               |
+|          | Second.       |
++----------+---------------+
+| List     | - one         |
+|          | - two         |
++----------+---------------+]]))
+end)
+
+test("merged cells keep their place", function()
+  eq({
+    "╭──────┬───────╮",
+    "│ A    │ Both  │",
+    "╞══════╪═══╤═══╡",
+    "│ tall │ 1 │ 2 │",
+    "│      ├───┼───┤",
+    "│      │ 3 │ 4 │",
+    "├──────┴───┴───┤",
+    "│ all          │",
+    "╰──────────────╯",
+  }, render([[
++------+-------+
+| A    | Both  |
++======+===+===+
+| tall | 1 | 2 |
+|      +---+---+
+|      | 3 | 4 |
++------+---+---+
+| all          |
++--------------+]]))
+end)
+
+test("tables without a separator or with an empty header have no header", function()
+  local expected = { "╭───┬───╮", "│ a │ b │", "│ c │ d │", "╰───┴───╯" }
+  eq(expected, render("| a | b |\n| c | d |"))
+  eq(expected, render("|   |   |\n|---|---|\n| a | b |\n| c | d |"))
+end)
+
+test("line breaks are kept unless the converter only wrapped", function()
+  eq({ "one two", "three" }, render("one\ntwo\\\nthree"))
+  eq({ "one", "two" }, render("one\ntwo", 80, false))
+  -- A sheet's rows are lined up already.
+  eq({ "a   │ *b*" }, render("a   │ *b*", 80, false))
+end)
+
+test("headings, lists, quotes, notes and code", function()
+  local out, _, src, headings = markdown.render({
+    "# Title *here*", "", "- one", "  - two", "    more", "", "1.  first", "", "> quoted", "> text", "", "    code | *here*",
+    "", "[^1]: A note.",
+  }, { width = 40, reflow = true })
+  eq({
+    "Title here", "━━━━━━━━━━", "", "• one", "  ◦ two more", "", "1. first", "", "▌ quoted text", "", "    code | *here*", "",
+    "[1] A note.",
+  }, out)
+  eq(true, headings[1])
+  eq(false, headings[2])
+  eq(9, src[9])
+end)
+
+test("words longer than the width are cut, and CJK text wraps anywhere", function()
+  eq({ "a", "aaaaaaaaaaaaaaaaaaaa", "aaaaa" }, render("a " .. ("a"):rep(25), 20))
+  eq({ ("北"):rep(10), "北北" }, render(("北"):rep(12), 20))
+end)
+
+test("prompts go before commands, not comments, output or scripts", function()
+  local function prompts(code, language)
+    local found = markdown.prompts(vim.split(code, "\n"), language or "bash")
+    return found and vim.tbl_map(function(p)
+      return p and p.typed or false
+    end, found)
+  end
+  eq({ false, 0, 0, false, false }, prompts("# it's set up once\nmake\nrun -a \\\n  -b\n"))
+  eq({ 2, false, 2 }, prompts("$ ls\na.txt\n$ pwd", "console"))
+  eq(nil, prompts("for f in *; do\n  x\ndone"))
+  eq(nil, prompts("#!/bin/sh\nls"))
+  eq(nil, prompts("cat <<EOF\nhi\nEOF"))
+  eq(nil, prompts("echo 'one\ntwo'"))
+  eq({ 0 }, prompts('git commit -m "it\'s done"'))
+  eq(nil, prompts("print(1)", "python"))
+end)

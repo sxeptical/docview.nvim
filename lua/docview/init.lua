@@ -5,8 +5,20 @@ M.config = {
   extensions = { "pdf", "docx", "doc", "odt", "rtf", "epub", "pptx", "xlsx" },
   -- Keep the page layout of PDFs (columns, tables) when pdftotext is available.
   pdf_layout = true,
-  -- Without raw_html, pandoc leaves out the <span>/<div> wrappers some formats come with.
-  pandoc_args = { "--to=gfm-raw_html", "--wrap=auto", "--columns=100" },
+  -- Grid tables hold what others can't (several paragraphs or a list in a cell, merged
+  -- cells); without them pandoc writes only "[TABLE]". Without raw_html, it leaves out the
+  -- <span>/<div> wrappers some formats come with.
+  pandoc_args = {
+    "--to=markdown_strict-raw_html+pipe_tables+grid_tables+strikeout+footnotes+backtick_code_blocks"
+      .. "+task_lists+escaped_line_breaks+all_symbols_escapable+fancy_lists+startnum+tex_math_dollars",
+    "--wrap=auto",
+    "--columns=100",
+  },
+  -- Show Markdown laid out like the document in the text view, with its markup hidden and
+  -- its tables drawn, and hide the markup in edit mode except on the cursor's line.
+  style_markdown = true,
+  -- Do the same in Markdown files (README.md), which otherwise have nothing to do with docview.
+  markdown_files = true,
   -- Milliseconds before a converter is given up on.
   timeout = 60000,
   -- "pages" shows the real pages as images (kitty, Ghostty or WezTerm with snacks.nvim);
@@ -104,6 +116,8 @@ local function pandoc(from)
   return {
     name = "pandoc",
     ft = "markdown",
+    -- Line breaks within its paragraphs are only there to wrap them.
+    reflow = true,
     available = function()
       return has("pandoc")
     end,
@@ -339,7 +353,8 @@ function M.convert_async(path, ext, cb)
   try(1)
 end
 
---- Turns converter output (or failure) into buffer lines and a filetype.
+--- Turns converter output (or failure) into buffer lines and a filetype; also returns
+--- whether line breaks within paragraphs mean nothing.
 function M.text_lines(path, ext, text, conv)
   if text then
     -- Drop a UTF-8 byte-order mark (LibreOffice writes one) and Windows line endings.
@@ -351,7 +366,7 @@ function M.text_lines(path, ext, text, conv)
     while #lines > 1 and lines[#lines]:match("^%s*$") do
       lines[#lines] = nil
     end
-    return lines, conv.ft
+    return lines, conv.ft, conv.reflow
   end
   local lines = { ("docview: could not convert %s"):format(vim.fn.fnamemodify(path, ":t")), "" }
   if #conv == 0 then
@@ -429,8 +444,13 @@ local function show_text(buf, path, note, on_done)
   require("docview.pages").stop(buf)
   local ext = vim.fn.fnamemodify(path, ":e"):lower()
   local function finish(lines, ft, conv)
-    set_lines(buf, lines)
-    vim.bo[buf].filetype = ft
+    local style = require("docview.style")
+    if ft == "markdown" and style.enabled() then
+      style.show(buf, lines, conv and conv.reflow)
+    else
+      set_lines(buf, lines)
+      vim.bo[buf].filetype = ft
+    end
     vim.b[buf].docview = { source = path, view = "text", converter = conv and conv.name or nil, note = note }
     -- After 'filetype': ftplugins map keys too (markdown maps gO to an outline).
     M.set_keymaps(buf)
@@ -504,6 +524,7 @@ function M.render(buf, path, view, on_done)
   if package.loaded["docview.edit"] then
     require("docview.edit").stop(buf)
   end
+  require("docview.style").stop(buf)
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].swapfile = false
 
@@ -603,6 +624,15 @@ function M.goto_page(page)
 end
 
 function M.toggle()
+  local buf = vim.api.nvim_get_current_buf()
+  if not vim.b.docview and vim.bo.filetype == "markdown" and vim.bo.buftype == "" then
+    -- A Markdown file: between styled and as it is.
+    local style = require("docview.style")
+    if style.editing(buf) then
+      return style.stop(buf)
+    end
+    return style.edit(buf, true)
+  end
   local state = viewer_state("switch views")
   if not state then
     return
@@ -658,6 +688,20 @@ end
 function M.register()
   vim.api.nvim_clear_autocmds({ group = group })
   require("docview.preview").hook()
+  vim.api.nvim_create_autocmd("FileType", {
+    group = group,
+    desc = "docview: style Markdown files",
+    callback = function(ev)
+      local style = package.loaded["docview.style"]
+      if ev.match ~= "markdown" then
+        if style and style.editing(ev.buf) then
+          style.stop(ev.buf)
+        end
+      elseif M.config.style_markdown and M.config.markdown_files and vim.bo[ev.buf].buftype == "" then
+        require("docview.style").file(ev.buf)
+      end
+    end,
+  })
   local patterns = {}
   for _, ext in ipairs(M.config.extensions) do
     patterns[#patterns + 1] = "*." .. ext:lower()

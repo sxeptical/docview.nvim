@@ -47,6 +47,10 @@ Editing starts where you were reading: press `i` on page 8 and the cursor lands 
 page's text in the Markdown (found by matching the page's text), with the split showing
 page 8.
 
+Markup is hidden while you edit (`**`, `#`, link addresses, …) except on the cursor's line,
+and tables are drawn with borders. The text in the buffer stays plain Markdown. See
+[Text view](#text-view) for the setting that turns this off.
+
 | Format                   | Edited as | Kept on save                                                                 | Lost on save                                                                                   |
 | ------------------------ | --------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `.docx` `.odt`           | Markdown  | Text, headings, lists, bold/italic, links, tables, images, footnotes; fonts, heading styles, margins, headers and footers (the original is the style template) | Comments, tracked changes, text boxes, columns, formatting applied by hand to single words |
@@ -64,6 +68,29 @@ or tracking numbers) and numbers with leading zeros are saved as text, so no dig
 Editing Word, ODT and RTF needs [pandoc](https://pandoc.org); editing spreadsheets needs `zip` and `unzip`.
 Word files can be edited without `zip` and `unzip`, but their images may then be
 duplicated on each save.
+
+## Markdown files
+
+`.md` files get the same look while staying ordinary files you edit and save:
+
+- headings with a rule under them, chips for inline code;
+- code blocks in a box with their language, and a prompt before each command of shell blocks;
+- tables with borders; one too long for the window is drawn with its text wrapped in the cells,
+  and shows its source while the cursor is in it;
+- checkboxes, nested bullets, quotes, GitHub's callouts (`> [!NOTE]`) and horizontal rules;
+- link addresses, `**` and the like, and HTML tags hidden except on the cursor's line.
+
+Previews in snacks.nvim's pickers look the same (with `picker.enabled`); for a search result,
+the line that matched is left as Neovim shows it (link addresses stay hidden), and a table
+with the match in it shows its source.
+
+`:DocviewToggle` switches a file between this and its plain source, and
+`markdown_files = false` turns it off for all. It stays out of the way when
+render-markdown.nvim or markview.nvim is loaded, in diffs, and in files over 10,000 lines.
+Neovim 0.10 can't hide whole lines, so there long tables and code fences stay as they are.
+
+The colours come from your theme; set `DocviewBorder`, `DocviewCodeLabel`, `DocviewPrompt`,
+`DocviewInlineCode` or `DocviewCode` (code blocks in Neovim 0.10) to change them.
 
 ## Version history
 
@@ -113,6 +140,27 @@ everything else in the cache.
 
 On macOS everything except `.epub` works with no installs; pandoc and poppler give
 Markdown output for Word documents and layout-preserving PDF text.
+
+`<Tab>` switches to the text (it also opens when pages can't be shown). Word, ODT, RTF and EPUB
+documents are laid out like the document: headings, lists, quotes and links without their
+markup, and tables with borders. Everything is wrapped to the window, long table cells
+too, and laid out again when the window changes size:
+
+```
+╭─────────┬───────┬──────────────────────────╮
+│ Item    │ Price │ Notes                    │
+╞═════════╪═══════╪══════════════════════════╡
+│ Apples  │  1.20 │ Long cells wrap inside   │
+│         │       │ their column             │
+├─────────┼───────┼──────────────────────────┤
+│ Pears   │ 12.50 │ • lists and paragraphs   │
+│         │       │ • stay in their cell     │
+╰─────────┴───────┴──────────────────────────╯
+```
+
+`]]` and `[[` go to the next and previous heading, and `gx` opens the link under the cursor
+(Neovim 0.11 or newer). This needs no other plugin or tool; `style_markdown = false` shows
+the Markdown itself instead.
 
 ## Requirements
 
@@ -205,7 +253,9 @@ require("docview").setup({
     backup = "save", -- keep the replaced version on every save, or "session": once per editing session
   },
   pdf_layout = true, -- pdftotext -layout keeps columns and tables aligned (text view)
-  pandoc_args = { "--to=gfm-raw_html", "--wrap=auto", "--columns=100" },
+  -- pandoc_args = { "--to=gfm", … }, -- pandoc's options for the text view
+  style_markdown = true, -- lay out the text view like the document, hide markup while editing
+  markdown_files = true, -- the same look in .md files
   timeout = 60000, -- ms before a converter (also LibreOffice and Ghostscript for pages) is given up on
   keymaps = { -- false disables one
     edit = "i",

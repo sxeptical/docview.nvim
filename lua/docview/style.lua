@@ -1,0 +1,861 @@
+-- How the Markdown of a document looks.
+--
+-- The text view can't be edited, so it shows the document laid out by docview.markdown:
+-- real text, wrapped to the window and laid out again when that changes. Edit mode has to
+-- keep the Markdown in the buffer, so there the markup is hidden (except on the cursor's
+-- line) and tables are drawn over it, or in place of it while the cursor is elsewhere when
+-- their lines are too long for that. Markdown files get the same as edit mode. All of it only use Neovim's own extmarks and conceal, and
+-- work the same whether treesitter or the old syntax files highlight the buffer.
+local markdown = require("docview.markdown")
+local winopts = require("docview.winopts")
+
+local M = {}
+
+M.ns = vim.api.nvim_create_namespace("docview.style")
+
+local BORDER = "DocviewBorder"
+local CODE = "DocviewCode"
+
+-- Themes have no colours for these, so they are mixed from the ones for normal text. A theme
+-- or config that does define them wins.
+local function set_colors()
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  local function mix(amount)
+    local out = 0
+    for _, unit in ipairs({ 65536, 256, 1 }) do
+      local bg, fg = math.floor(normal.bg / unit) % 256, math.floor(normal.fg / unit) % 256
+      out = out + math.floor(bg + (fg - bg) * amount + 0.5) * unit
+    end
+    return out
+  end
+  local mixed = normal.bg and normal.fg
+  local function define(name, color, link)
+    color.default = true
+    vim.api.nvim_set_hl(0, name, mixed and color or { link = link, default = true })
+  end
+  define(BORDER, mixed and { fg = mix(0.38) } or {}, "Comment")
+  define(CODE, mixed and { bg = mix(0.06) } or {}, "CursorLine")
+  define("DocviewInlineCode", mixed and { bg = mix(0.1) } or {}, "CursorLine")
+  define("DocviewCodeLabel", mixed and { fg = mix(0.5) } or {}, "Comment")
+  vim.api.nvim_set_hl(0, "DocviewPrompt", { link = "String", default = true })
+end
+set_colors()
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = vim.api.nvim_create_augroup("docview.style.colors", { clear = true }),
+  callback = set_colors,
+})
+
+local group = vim.api.nvim_create_augroup("docview.style", { clear = true })
+
+function M.enabled()
+  return require("docview").config.style_markdown
+end
+
+-- Columns for text in the narrowest window showing `buf`. Floating ones (a picker's preview
+-- of an open file) only count without another.
+local function text_width(buf)
+  local least, floating
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    local info = vim.fn.getwininfo(win)[1]
+    local width = info.width - info.textoff
+    if vim.api.nvim_win_get_config(win).relative == "" then
+      least = math.min(least or math.huge, width)
+    else
+      floating = math.min(floating or math.huge, width)
+    end
+  end
+  return least or floating or vim.o.columns
+end
+
+-- Calls `fn` again once the window has been drawn: its number column may be wider by then.
+local function after_redraw(buf, fn)
+  vim.schedule(function()
+    if vim.api.nvim_buf_is_valid(buf) and vim.fn.bufwinid(buf) ~= -1 then
+      vim.cmd.redraw()
+      fn()
+    end
+  end)
+end
+
+-- Text view ------------------------------------------------------------------------------
+
+---@class docview.Text
+---@field lines string[] the Markdown
+---@field reflow? boolean see docview.markdown's render
+---@field width? number the width it is laid out for
+---@field src? number[] the Markdown line each line of the buffer comes from
+---@field headings? boolean[] which lines of the buffer start a heading
+
+---@type table<number, docview.Text>
+local texts = {}
+
+---@class docview.Edit
+---@field width? number the width its tables are drawn for
+---@field tables { [1]: number, [2]: number }[] first and last lines of tables another drawing
+---  can replace
+---@field match? number the line a picker's preview is about, which shows its source
+---@field open? number the first line of the one the cursor is in, which shows its source
+
+---@type table<number, docview.Edit>
+local edits = {}
+
+-- Puts the Markdown `lines`, laid out `width` columns wide, in `buf`.
+local function fill_buffer(buf, lines, width, reflow)
+  local out, marks, src, headings = markdown.render(lines, { width = width, reflow = reflow })
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, out)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].modified = false
+  for _, mark in ipairs(marks) do
+    if mark[3] > mark[2] then
+      vim.api.nvim_buf_set_extmark(buf, M.ns, mark[1], mark[2], {
+        end_col = mark[3],
+        hl_group = mark.hl,
+        url = mark.url,
+        priority = mark.priority,
+      })
+    end
+  end
+  return src, headings
+end
+
+--- Shows the Markdown `lines` in a picker's preview buffer.
+function M.preview(buf, lines, reflow)
+  local width = text_width(buf)
+  fill_buffer(buf, lines, width, reflow)
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  after_redraw(buf, function()
+    -- Unless the buffer shows something else by now.
+    if text_width(buf) ~= width and vim.api.nvim_buf_get_changedtick(buf) == tick then
+      fill_buffer(buf, lines, text_width(buf), reflow)
+    end
+  end)
+end
+
+-- Lays the text out for the width of its windows, unless it already is. They stay at the
+-- same place in the document.
+local function layout(buf)
+  local text = texts[buf]
+  local width = text and text_width(buf)
+  if not text or width == text.width then
+    return
+  end
+  local places, old = {}, text.src
+  -- A line as the Markdown line it comes from and how many lines into that it is.
+  local function place(lnum)
+    local first = lnum
+    while first > 1 and old[first - 1] == old[lnum] do
+      first = first - 1
+    end
+    return { src = old[lnum], offset = lnum - first }
+  end
+  if old then
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      local view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+      places[win] = { top = place(view.topline), cursor = place(view.lnum), col = view.col }
+    end
+  end
+  text.width = width
+  text.src, text.headings = fill_buffer(buf, text.lines, width, text.reflow)
+  local function find(p)
+    for lnum, src in ipairs(text.src) do
+      if src >= p.src then
+        local last = lnum
+        while text.src[last + 1] == src and last < lnum + p.offset do
+          last = last + 1
+        end
+        return last
+      end
+    end
+    return #text.src
+  end
+  for win, p in pairs(places) do
+    vim.api.nvim_win_call(win, function()
+      vim.fn.winrestview({ topline = find(p.top), lnum = find(p.cursor), col = p.col, leftcol = 0 })
+    end)
+  end
+end
+
+local function jump_heading(buf, step)
+  local headings = texts[buf] and texts[buf].headings or {}
+  local target = vim.api.nvim_win_get_cursor(0)[1]
+  for _ = 1, vim.v.count1 do
+    local lnum = target + step
+    while headings[lnum] == false do
+      lnum = lnum + step
+    end
+    if headings[lnum] then
+      target = lnum
+    end
+  end
+  vim.cmd("normal! m'")
+  vim.api.nvim_win_set_cursor(0, { target, 0 })
+end
+
+local heading_keys = { ["]]"] = 1, ["[["] = -1 }
+
+--- Shows the Markdown `lines` in the text view `buf`, until `M.stop(buf)`.
+function M.show(buf, lines, reflow)
+  buf = buf == 0 and vim.api.nvim_get_current_buf() or buf
+  M.stop(buf)
+  -- Not "markdown": this no longer is, so its highlighting and language servers would be wrong.
+  vim.bo[buf].filetype = "docview"
+  texts[buf] = { lines = lines, reflow = reflow }
+  -- Everything is already wrapped; what is still wider (code, spreadsheets) scrolls sideways.
+  winopts.claim(buf, { wrap = false, list = false, spell = false })
+  layout(buf)
+  after_redraw(buf, function()
+    layout(buf)
+  end)
+  for key, step in pairs(heading_keys) do
+    vim.keymap.set("n", key, function()
+      jump_heading(buf, step)
+    end, { buffer = buf, silent = true, desc = step > 0 and "Next heading" or "Previous heading" })
+  end
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      layout(buf)
+    end,
+  })
+end
+
+vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
+  group = group,
+  callback = vim.schedule_wrap(function()
+    for buf in pairs(texts) do
+      if vim.api.nvim_buf_is_valid(buf) and vim.fn.bufwinid(buf) ~= -1 then
+        layout(buf)
+      end
+    end
+    for buf, edit in pairs(edits) do
+      if vim.api.nvim_buf_is_valid(buf) and vim.fn.bufwinid(buf) ~= -1 and text_width(buf) ~= edit.width then
+        M.decorate(buf)
+      end
+    end
+  end),
+})
+
+-- Edit mode ------------------------------------------------------------------------------
+
+-- The tokens of inline texts that have markup to hide; false for the others. Typing changes
+-- one line at a time, so nearly all are known already.
+local token_cache, cached = {}, 0
+local function tokens(text, treesitter)
+  if not text:find("[\\`*_~%[<&]") then
+    return false
+  end
+  local key = (treesitter and "t" or "s") .. text
+  if token_cache[key] == nil then
+    if cached > 5000 then
+      token_cache, cached = {}, 0
+    end
+    local toks, any = markdown.inline(text, { edit = true, treesitter = treesitter, html = true }), false
+    for _, tok in ipairs(toks) do
+      any = any or tok.text ~= text:sub(tok.s, tok.e)
+    end
+    token_cache[key], cached = any and toks, cached + 1
+  end
+  return token_cache[key]
+end
+
+-- The characters of a cell with its markup gone, aligned and as wide as it was.
+local function cell_chars(toks, text, align)
+  local chars, out = {}, {}
+  for _, tok in ipairs(toks) do
+    for _, char in ipairs(vim.fn.split(tok.text, "\\zs")) do
+      chars[#chars + 1] = { char, tok.hl[1] or "Normal" }
+    end
+  end
+  local gap = vim.fn.strchars(text) - #chars
+  local before = align == "right" and gap or align == "center" and math.floor(gap / 2) or 0
+  for i = 1, gap + #chars do
+    out[i] = chars[i - before] or { " ", "Normal" }
+  end
+  return out
+end
+
+-- Tables as virtual lines, as `{ lines, width }`.
+local drawn_cache, drawn_count = {}, 0
+local function drawn_table(lines, max)
+  local key = max .. "\n" .. table.concat(lines, "\n")
+  if not drawn_cache[key] then
+    if drawn_count > 500 then
+      drawn_cache, drawn_count = {}, 0
+    end
+    local rows, width = markdown.table_rows(lines, max)
+    drawn_cache[key] = {
+      width = width,
+      lines = vim.tbl_map(function(row)
+        local chunks = {}
+        for k, seg in ipairs(row) do
+          chunks[k] = { seg[1], seg.hl and #seg.hl > 0 and seg.hl or "Normal" }
+        end
+        return chunks
+      end, rows),
+    }
+    drawn_count = drawn_count + 1
+  end
+  return drawn_cache[key]
+end
+
+-- The colours of GitHub's callouts: > [!NOTE]
+local callouts = {
+  NOTE = "DiagnosticInfo",
+  TIP = "DiagnosticOk",
+  IMPORTANT = "DiagnosticHint",
+  WARNING = "DiagnosticWarn",
+  CAUTION = "DiagnosticError",
+}
+
+-- Languages of code blocks that say nothing about them.
+local plain_languages = { text = true, txt = true, plain = true, plaintext = true }
+
+-- Hiding whole lines came with Neovim 0.11.
+local can_replace = vim.fn.has("nvim-0.11") == 1
+
+-- The table among `tables` the cursor is in, if `buf` is the current buffer.
+local function table_at_cursor(buf, tables)
+  local lnum = edits[buf].match
+  if not lnum and vim.api.nvim_get_current_buf() ~= buf then
+    return edits[buf].open
+  end
+  lnum = lnum or vim.api.nvim_win_get_cursor(0)[1]
+  for _, t in ipairs(tables) do
+    if lnum >= t[1] and lnum <= t[2] then
+      return t[1]
+    end
+  end
+end
+
+--- Hides the markup of the Markdown in `buf` and draws its tables.
+function M.decorate(buf)
+  local edit = edits[buf]
+  if not edit then
+    return
+  end
+  vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    if vim.wo[win].diff then
+      -- A comparison has to show every change, also to what would be hidden.
+      return
+    end
+  end
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local treesitter = vim.treesitter.highlighter.active[buf] ~= nil
+  local avail = text_width(buf)
+  edit.width, edit.tables = avail, {}
+
+  local function mark(lnum, col, opts)
+    if lnum == edit.match and (opts.conceal or opts.conceal_lines) then
+      return
+    end
+    vim.api.nvim_buf_set_extmark(buf, M.ns, lnum - 1, col, opts)
+  end
+  local function fill(lnum, col, n, char)
+    if n > 0 then
+      mark(lnum, col, { virt_text = { { char:rep(n), BORDER } }, virt_text_pos = "inline" })
+    end
+  end
+  -- Shows bytes first–last of a line as `char`, or not at all.
+  local function conceal(lnum, first, last, char, hl)
+    mark(lnum, first - 1, { end_col = last, conceal = char or "", hl_group = char and hl or nil, priority = 200 })
+  end
+  local function inline(lnum, line, first, last)
+    local from -- start of a stretch of hidden bytes
+    for _, tok in ipairs(tokens(line:sub(first, last), treesitter) or {}) do
+      local s, e = first + tok.s - 1, first + tok.e - 1
+      if tok.text == "" then
+        from = from or s
+      end
+      if from and (tok.text ~= "" or e == last) then
+        conceal(lnum, from, tok.text ~= "" and s - 1 or e)
+        from = nil
+      end
+      if tok.text ~= "" and tok.text ~= line:sub(s, e) then
+        conceal(lnum, s, e, tok.text)
+      end
+      if tok.label then
+        mark(lnum, s - 1, { virt_text = { { tok.label, "@markup.link" } }, virt_text_pos = "inline" })
+      end
+      if tok.hl[2] == "DocviewInlineCode" or (tok.hl[1] == "DocviewInlineCode" and tok.text ~= "") then
+        mark(lnum, s - 1, { end_col = e, hl_group = "DocviewInlineCode", priority = 110 })
+      end
+    end
+  end
+  -- Hides the markup of a cell without moving what is after it: what is left takes the place
+  -- of the cell's characters one by one. Neovim wraps lines as if nothing was hidden, so
+  -- filling the gap with virtual text instead could make them wrap.
+  local function draw_cell(lnum, line, cell, align)
+    local text = line:sub(cell[1], cell[2])
+    local toks = tokens(text, treesitter)
+    if not toks then
+      return
+    end
+    if markdown.width(text) ~= vim.fn.strchars(text) then
+      -- Wide characters can't stand in for narrow ones.
+      inline(lnum, line, cell[1], cell[2])
+      local shown = 0
+      for _, tok in ipairs(toks) do
+        shown = shown + markdown.width(tok.text)
+      end
+      fill(lnum, cell[2], markdown.width(text) - shown, " ")
+      return
+    end
+    local pos, raw = cell[1], vim.fn.split(text, "\\zs")
+    for i, char in ipairs(cell_chars(toks, text, align)) do
+      if char[1] ~= raw[i] or char[2] ~= "Normal" then
+        conceal(lnum, pos, pos + #raw[i] - 1, char[1], char[2])
+      end
+      pos = pos + #raw[i]
+    end
+  end
+
+  local function draw_grid(first, last)
+    local grid = markdown.grid(vim.list_slice(lines, first, last))
+    for r, row in ipairs(grid) do
+      local lnum = first + r - 1
+      for pos, char in pairs(row.frame) do
+        conceal(lnum, pos, pos, char, BORDER)
+      end
+      for _, cell in ipairs(row.cells) do
+        draw_cell(lnum, lines[lnum], cell, "left")
+      end
+    end
+  end
+
+  -- Neovim doesn't show virtual lines above the first line by itself.
+  local function show_above_first()
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      vim.api.nvim_win_call(win, function()
+        if vim.fn.line("w0") == 1 then
+          vim.fn.winrestview({ topfill = 1 })
+        end
+      end)
+    end
+  end
+
+  -- How wide the columns of a pipe table are in the source, and all of it.
+  local function pipe_widths(first, last)
+    local widths, total = {}, 1
+    for lnum = first, last do
+      for c, cell in ipairs(markdown.pipe_cells(lines[lnum])) do
+        widths[c] = math.max(widths[c] or 0, markdown.width(lines[lnum]:sub(cell[1], cell[2])))
+      end
+    end
+    for _, w in ipairs(widths) do
+      total = total + w + 1
+    end
+    return widths, total
+  end
+
+  local function draw_pipes(first, last, widths, total)
+    local aligns = markdown.pipe_aligns(lines[first + 1])
+    -- Lines that wrap can't line up.
+    local fits = total <= avail and lines[first]:match("^|") ~= nil
+    for lnum = first, last do
+      local line, separator = lines[lnum], lnum == first + 1
+      local pipes = markdown.pipes(line)
+      for i, pos in ipairs(pipes) do
+        local char = not separator and "│" or i == 1 and "├" or i == #pipes and "┤" or "┼"
+        conceal(lnum, pos, pos, char, BORDER)
+      end
+      for c, cell in ipairs(markdown.pipe_cells(line)) do
+        if separator then
+          for pos = cell[1], cell[2] do
+            conceal(lnum, pos, pos, "─", BORDER)
+          end
+        elseif fits then
+          draw_cell(lnum, line, cell, aligns[c])
+        else
+          inline(lnum, line, cell[1], cell[2])
+        end
+        -- Cells typed by hand aren't as wide as their column yet.
+        local gap = fits and widths[c] - markdown.width(line:sub(cell[1], cell[2])) or 0
+        local before = not separator and (aligns[c] == "right" and gap or aligns[c] == "center" and math.floor(gap / 2)) or 0
+        fill(lnum, cell[1] - 1, before, " ")
+        fill(lnum, cell[2], gap - before, separator and "─" or " ")
+      end
+    end
+    if fits then
+      local function border(left, mid, right)
+        local parts = vim.tbl_map(function(w)
+          return ("─"):rep(w)
+        end, widths)
+        return { { { left .. table.concat(parts, mid) .. right, BORDER } } }
+      end
+      mark(first, 0, { virt_lines = border("╭", "┬", "╮"), virt_lines_above = true })
+      mark(last, 0, { virt_lines = border("╰", "┴", "╯") })
+      if first == 1 then
+        show_above_first()
+      end
+    end
+  end
+
+  -- Draws a table in place of its lines, which are `needed` columns wide, if that looks
+  -- better and the cursor isn't in it.
+  local function replace_table(first, last, needed)
+    if not can_replace or (first == 1 and last == #lines) then
+      return false
+    end
+    local drawn = drawn_table(vim.list_slice(lines, first, last), avail)
+    -- Lines only a little wider (by hidden markup) stay where they are: nothing moves then
+    -- when the cursor gets to them.
+    if needed <= avail and needed <= drawn.width + 4 then
+      return false
+    end
+    table.insert(edit.tables, { first, last })
+    if table_at_cursor(buf, { { first, last } }) == first then
+      edit.open = first
+      return false
+    end
+    for l = first, last do
+      mark(l, 0, { end_row = l - 1, end_col = 0, conceal_lines = "" })
+    end
+    if first > 1 then
+      mark(first - 1, 0, { virt_lines = drawn.lines })
+    else
+      mark(last + 1, 0, { virt_lines = drawn.lines, virt_lines_above = true })
+      show_above_first()
+    end
+    return true
+  end
+
+  -- Draws a fenced block as a box in place of its fences, with its language in the border, or
+  -- a prompt before each command.
+  local function draw_code(first, fence)
+    local last = first + 1
+    while lines[last] and not (lines[last]:match("^%s*[`~]+%s*$") and vim.trim(lines[last]):sub(1, #fence) == fence) do
+      last = last + 1
+    end
+    if not can_replace then
+      for l = first, math.min(last, #lines) do
+        mark(l, 0, { line_hl_group = CODE, priority = 50 })
+      end
+      return
+    end
+    if not lines[last] or last == first + 1 then
+      return
+    end
+    local indent = #lines[first]:match("^ *")
+    local language = lines[first]:match("^%s*[`~]+%s*{?%.?([%w_+#-]*)") or ""
+    local code = vim.list_slice(lines, first + 1, last - 1)
+    local prompts = markdown.prompts(code, language)
+    local label = (prompts or plain_languages[language:lower()]) and "" or language
+
+    -- Boxes are as wide as each other unless their text needs more.
+    local widths, box = {}, 72
+    for k, line in ipairs(code) do
+      local from = math.min(indent, #line:match("^ *"))
+      local before = indent + 2 + (prompts and 2 or 0)
+      local typed = prompts and prompts[k] and prompts[k].typed or 0
+      widths[k] = before - indent + vim.fn.strdisplaywidth(line:sub(from + typed + 1), before)
+      box = math.max(box, widths[k] + 2)
+    end
+    box = math.max(4, math.min(box, avail - indent))
+
+    local function edge(left, text, right)
+      text = text ~= "" and markdown.width(text) + 6 <= box and (" %s "):format(text) or ""
+      local dashes = box - 2 - markdown.width(text) - (text ~= "" and 1 or 0)
+      return { {
+        { (" "):rep(indent) .. left .. (text ~= "" and "─" or ""), BORDER },
+        { text, "DocviewCodeLabel" },
+        { ("─"):rep(dashes) .. right, BORDER },
+      } }
+    end
+    for k, line in ipairs(code) do
+      local l, from = first + k, math.min(indent, #line:match("^ *"))
+      local left = { { (" "):rep(indent - from) .. "│ ", BORDER } }
+      if prompts then
+        left[2] = { prompts[k] and "❯ " or "  ", "DocviewPrompt" }
+        if prompts[k] and prompts[k].typed > 0 then
+          conceal(l, from + 1, from + prompts[k].typed)
+        end
+      end
+      mark(l, from, { virt_text = left, virt_text_pos = "inline", right_gravity = false })
+      if widths[k] + 2 <= box then
+        mark(l, 0, { virt_text = { { "│", BORDER } }, virt_text_win_col = indent + box - 1 })
+      end
+    end
+    for _, l in ipairs({ first, last }) do
+      mark(l, 0, { end_row = l - 1, end_col = 0, conceal_lines = "" })
+    end
+    mark(first + 1, 0, { virt_lines = edge("╭", label, "╮"), virt_lines_above = true })
+    mark(last - 1, 0, { virt_lines = edge("╰", "", "╯") })
+    if first == 1 then
+      show_above_first()
+    end
+  end
+
+  -- Whether a line is nothing but HTML that doesn't show.
+  local function only_tags(line)
+    if not line:match("^%s*<") then
+      return false
+    end
+    for _, tok in ipairs(tokens(line, treesitter) or { { text = line } }) do
+      if tok.label or tok.text:find("%S") then
+        return false
+      end
+    end
+    return true
+  end
+
+  local lnum, fence, in_list, callout = 1, nil, false, nil
+  -- Front matter isn't Markdown.
+  if lines[1] == "---" then
+    for l = 2, #lines do
+      if lines[l] == "---" or lines[l] == "..." then
+        lnum = l + 1
+        break
+      end
+    end
+  end
+  while lnum <= #lines do
+    local line = lines[lnum]
+    local mark_of_fence = markdown.fence_of(line)
+    if not line:match("^%s*>") then
+      callout = nil
+    end
+    local blank_before = lnum == 1 or lines[lnum - 1]:match("^%s*$") ~= nil
+    if fence then
+      if line:match("^%s*[`~]+%s*$") and vim.trim(line):sub(1, #fence) == fence then
+        fence = nil
+      end
+    elseif mark_of_fence then
+      fence = mark_of_fence
+      draw_code(lnum, fence)
+    elseif not in_list and line:match("^    ") and blank_before then
+      -- Code, until something less indented.
+      while lines[lnum + 1] and (lines[lnum + 1]:match("^    ") or lines[lnum + 1]:match("^%s*$")) do
+        lnum = lnum + 1
+      end
+    elseif not line:match("^%s*$") then
+      local grid_end = markdown.grid_table(lines, lnum)
+      local pipe_end, header = nil, nil
+      if not grid_end then
+        pipe_end, header = markdown.pipe_table(lines, lnum)
+      end
+      if grid_end then
+        if not replace_table(lnum, grid_end, markdown.width(line)) then
+          draw_grid(lnum, grid_end)
+        end
+        lnum = grid_end
+      elseif pipe_end and header then
+        local widths, total = pipe_widths(lnum, pipe_end)
+        if not replace_table(lnum, pipe_end, total) then
+          draw_pipes(lnum, pipe_end, widths, total)
+        end
+        lnum = pipe_end
+      elseif markdown.is_rule(line) then
+        for pos = 1, #line do
+          conceal(lnum, pos, pos, "─", BORDER)
+        end
+        fill(lnum, #line, avail - #line, "─")
+      elseif can_replace and only_tags(line) and not (lines[lnum + 1] or ""):match("^%s*[|+]") then
+        mark(lnum, 0, { end_row = lnum - 1, end_col = 0, conceal_lines = "" })
+      else
+        local from = 1
+        local hashes = line:match("^ ? ? ?#+%s+")
+        local quote = line:match("^[ >]*>") or ""
+        local kind = quote ~= "" and line:match("^%s*%[!(%a+)%]%s*$", #quote + 1)
+        callout = quote ~= "" and (callouts[kind and kind:upper()] or callout) or nil
+        for pos in quote:gmatch("()>") do
+          conceal(lnum, pos, pos, "▌", callout or BORDER)
+        end
+        if kind and callout then
+          -- [!NOTE] as Note.
+          local at = line:find("[!", #quote, true)
+          conceal(lnum, at, at + 1)
+          conceal(lnum, at + 2, at + 2, kind:sub(1, 1):upper(), callout)
+          for k = 2, #kind do
+            conceal(lnum, at + 1 + k, at + 1 + k, kind:sub(k, k):lower(), callout)
+          end
+          conceal(lnum, at + 2 + #kind, at + 2 + #kind)
+          lnum = lnum + 1
+          goto continue
+        end
+        local bullet = line:match("^%s*()[%-*+]%s", #quote + 1)
+        local numbered = line:match("^%s*%(?%w+[.)]%s")
+        local box = bullet and line:match("^%[([ xX])%]%s", bullet + 2)
+        if hashes and #vim.trim(hashes) <= 6 then
+          local level = #vim.trim(hashes)
+          mark(lnum, 0, { end_col = #line, hl_group = "@markup.strong", priority = 110 })
+          if level <= 2 then
+            conceal(lnum, 1, #hashes)
+            mark(lnum, 0, { virt_lines = { { { (level == 1 and "━" or "─"):rep(avail), BORDER } } } })
+          else
+            local at = line:find("#", 1, true)
+            conceal(lnum, at, at + 1)
+            for pos = at + 2, at + level - 1 do
+              conceal(lnum, pos, pos, "›", BORDER)
+            end
+          end
+          -- Pandoc's attributes: # Title {#id .class}
+          local attrs = line:match("()%s*{[#.%-][^}]*}%s*$")
+          if attrs and attrs > #hashes then
+            conceal(lnum, attrs, #line)
+            line = line:sub(1, attrs - 1)
+          end
+          from = #hashes + 1
+        elseif box then
+          conceal(lnum, bullet, bullet + 1)
+          conceal(lnum, bullet + 2, bullet + 4, box == " " and "☐" or "☑", box == " " and BORDER or "DiagnosticOk")
+          from = bullet + 5
+          if box ~= " " then
+            mark(lnum, from - 1, { end_col = #line, hl_group = "Comment", priority = 110 })
+          end
+        elseif bullet then
+          local depth = math.floor((bullet - #quote - 1) / 2)
+          conceal(lnum, bullet, bullet, ({ "•", "◦", "▪" })[depth % 3 + 1], "@markup.list.markdown")
+          from = bullet + 1
+        end
+        in_list = bullet ~= nil or numbered ~= nil or line:match("^%[%^") ~= nil or (in_list and line:match("^%s") ~= nil)
+        inline(lnum, line, math.max(from, #quote + 1), #line)
+      end
+    end
+    lnum = lnum + 1
+    ::continue::
+  end
+end
+
+--- Whether `buf` is styled while it can be edited.
+function M.editing(buf)
+  return edits[buf] ~= nil
+end
+
+--- Styles the Markdown being edited in `buf`, until `M.stop(buf)`. A `file` keeps the
+--- wrapping the user has for Markdown; converted documents have a line per paragraph.
+function M.edit(buf, file)
+  buf = buf == 0 and vim.api.nvim_get_current_buf() or buf
+  M.stop(buf)
+  if vim.g.markdown_syntax_conceal == 0 then -- The user's own switch for hiding markup.
+    return
+  end
+  edits[buf] = { tables = {} }
+  -- snacks.nvim would draw its indent guides through nested lists.
+  vim.b[buf].snacks_indent = false
+  -- The cursor's line shows its markup, to edit it.
+  winopts.claim(buf, file and { linebreak = true, breakindent = true, conceallevel = 2, concealcursor = "" }
+    or { wrap = true, linebreak = true, breakindent = true, conceallevel = 2, concealcursor = "" })
+  M.decorate(buf)
+  vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave", "BufWinEnter" }, {
+    group = group,
+    buffer = buf,
+    callback = function()
+      M.decorate(buf)
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "WinEnter" }, {
+    group = group,
+    buffer = buf,
+    callback = function()
+      local edit = edits[buf]
+      if edit and table_at_cursor(buf, edit.tables) ~= edit.open then
+        edit.open = nil
+        M.decorate(buf)
+      end
+    end,
+  })
+  local typed = 0
+  vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
+    group = group,
+    buffer = buf,
+    callback = function()
+      if vim.api.nvim_buf_line_count(buf) <= 500 then
+        return M.decorate(buf)
+      end
+      -- Long documents take too long to go through on every key: wait for a pause.
+      typed = typed + 1
+      local now = typed
+      vim.defer_fn(function()
+        if now == typed and vim.api.nvim_buf_is_valid(buf) then
+          M.decorate(buf)
+        end
+      end, 200)
+    end,
+  })
+end
+
+-- Whether the Markdown in `buf` is for this to style.
+local function ours(buf)
+  local config = require("docview").config
+  return config.style_markdown
+    and config.markdown_files
+    and vim.g.markdown_syntax_conceal ~= 0
+    and not (package.loaded["render-markdown"] or package.loaded["markview"])
+    and vim.api.nvim_buf_line_count(buf) <= 10000
+end
+
+--- Styles the Markdown file a picker previews in `buf`; `match` is the line of a search result.
+--- Nothing is left behind but extmarks, which the picker clears for its next item. Returns
+--- false when the file is to be left alone.
+function M.preview_file(buf, match)
+  if not ours(buf) then
+    return false
+  end
+  local function draw()
+    if edits[buf] then
+      -- Open already, and styled for its own window if it has one.
+      if edits[buf].width ~= text_width(buf) then
+        M.decorate(buf)
+      end
+      return edits[buf].width
+    end
+    local edit = { tables = {}, match = match }
+    edits[buf] = edit
+    local ok, err = pcall(M.decorate, buf)
+    edits[buf] = nil
+    if not ok then
+      error(err, 0)
+    end
+    return edit.width
+  end
+  local width, tick = draw(), vim.api.nvim_buf_get_changedtick(buf)
+  after_redraw(buf, function()
+    if text_width(buf) ~= width and vim.api.nvim_buf_get_changedtick(buf) == tick then
+      draw()
+    end
+  end)
+  return true
+end
+
+--- Styles the Markdown file in `buf`, unless another plugin does.
+function M.file(buf)
+  -- After the other handlers of 'filetype', which start its highlighting.
+  vim.schedule(function()
+    if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == "markdown" and vim.bo[buf].buftype == "" and ours(buf) then
+      M.edit(buf, true)
+    end
+  end)
+end
+
+--- Takes the styling off `buf`; its lines stay as they are.
+function M.stop(buf)
+  buf = buf == 0 and vim.api.nvim_get_current_buf() or buf
+  if not (texts[buf] or edits[buf]) then
+    return
+  end
+  if texts[buf] then
+    for key in pairs(heading_keys) do
+      pcall(vim.keymap.del, "n", key, { buffer = buf })
+    end
+  end
+  if edits[buf] then
+    vim.b[buf].snacks_indent = nil
+  end
+  texts[buf], edits[buf] = nil, nil
+  vim.api.nvim_clear_autocmds({ group = group, buffer = buf })
+  vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
+  winopts.release(buf)
+end
+
+vim.api.nvim_create_autocmd("BufWipeout", {
+  group = group,
+  callback = function(ev)
+    texts[ev.buf], edits[ev.buf] = nil, nil
+  end,
+})
+
+return M

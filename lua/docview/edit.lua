@@ -318,8 +318,8 @@ end
 -- Markdown then compare equal despite markup, punctuation and line breaks.
 local function normalize(s)
   -- Typographic punctuation (U+2000–U+203F) and no-break spaces first; pandoc writes
-  -- curly quotes and dashes as plain ones.
-  s = s:gsub("\226\128[\128-\191]", " "):gsub("\194\160", " ")
+  -- curly quotes and dashes as plain ones. Also the frames of tables (U+2500–U+257F).
+  s = s:gsub("\226\128[\128-\191]", " "):gsub("\194\160", " "):gsub("\226[\148\149][\128-\191]", " ")
   return vim.trim((s:lower():gsub("[^%w\128-\255]+", " ")))
 end
 
@@ -551,6 +551,7 @@ function M.start(buf)
   local where = reading_position(buf)
 
   require("docview.pages").stop(buf)
+  require("docview.style").stop(buf)
   for _, lhs in pairs(require("docview").config.keymaps) do
     if lhs then
       pcall(vim.keymap.del, "n", lhs, { buffer = buf })
@@ -583,6 +584,10 @@ function M.start(buf)
       M.stop(buf)
     end,
   })
+
+  if fmt.ft == "markdown" and require("docview.style").enabled() then
+    require("docview.style").edit(buf)
+  end
 
   -- Start where the viewer was, in the text and in the preview.
   local win = vim.fn.bufwinid(buf)
