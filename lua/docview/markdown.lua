@@ -267,7 +267,10 @@ function M.inline(src, opts)
         open = left and (not right or before:match("%p") ~= nil)
         close = right and (not left or after:match("%p") ~= nil)
       end
-      delims[#delims + 1] = { c = c, n = #run, left = #run, first = #toks + 1, open = open, close = close }
+      -- `low` and `high` are the first and last marker still there for a closer (which
+      -- takes them from the left) and an opener (which takes them from the right).
+      delims[#delims + 1] =
+        { c = c, n = #run, low = #toks + 1, high = #toks + #run, first = #toks + 1, open = open, close = close }
       for i = pos, pos + #run - 1 do
         push(i, i)
       end
@@ -285,10 +288,11 @@ function M.inline(src, opts)
     local closer = delims[ci]
     for oi = ci - 1, 1, -1 do
       local o = delims[oi]
-      if o.c == closer.c and o.open and o.left > 0 then
+      if o.c == closer.c and o.open and o.low <= o.high then
         local clash = (o.close or closer.open) and (o.n + closer.n) % 3 == 0 and (o.n % 3 ~= 0 or closer.n % 3 ~= 0)
         if closer.c == "~" then
-          clash = o.left ~= closer.left or o.left > 2 or (o.left == 1 and not opts.treesitter)
+          local n = o.high - o.low + 1
+          clash = n ~= closer.high - closer.low + 1 or n > 2 or (n == 1 and not opts.treesitter)
         end
         if not clash then
           return oi
@@ -297,15 +301,15 @@ function M.inline(src, opts)
     end
   end
   for ci, closer in ipairs(delims) do
-    while closer.close and closer.left > 0 do
+    while closer.close and closer.low <= closer.high do
       local oi = opener_for(ci)
       if not oi then
         break
       end
       local o = delims[oi]
-      local use = (o.left >= 2 and closer.left >= 2) and 2 or 1
+      local use = (o.high - o.low >= 1 and closer.high - closer.low >= 1) and 2 or 1
       local hl = closer.c == "~" and "@markup.strikethrough" or use == 2 and "@markup.strong" or "@markup.italic"
-      local from, to = o.first + o.left - use, closer.first + closer.n - closer.left
+      local from, to = o.high - use + 1, closer.low
       for i = from, from + use - 1 do
         toks[i].text = ""
       end
@@ -316,9 +320,9 @@ function M.inline(src, opts)
         toks[i].hl[#toks[i].hl + 1] = hl
       end
       for i = oi + 1, ci - 1 do
-        delims[i].left = 0
+        delims[i].low = delims[i].high + 1
       end
-      o.left, closer.left = o.left - use, closer.left - use
+      o.high, closer.low = o.high - use, closer.low + use
     end
   end
   return toks

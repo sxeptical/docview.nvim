@@ -20,6 +20,13 @@ test("inline markup goes, text that looks like it stays", function()
   eq("* not closed and [brackets] and `tick", shown("* not closed and [brackets] and `tick"))
 end)
 
+test("a run of markers can close one span and open the next", function()
+  eq("ab", shown("**a***b*"))
+  eq("ab", shown("***a**b*"))
+  eq("a bolditalic", shown("a **bold***italic*"))
+  eq("bolditalic", shown("**bold***italic*"))
+end)
+
 test("tokens cover the source without gaps", function()
   local src = "A **b *c* [d](e)** `f` \\* &lt; <g:h> ![i](j){width=1} [^k]"
   for _, opts in ipairs({ {}, { edit = true }, { edit = true, treesitter = true } }) do
