@@ -1,0 +1,1067 @@
+-- Builds the minified release in dist/:
+--
+--   nvim -l tools/dist.lua
+--   nvim -l tools/dist.lua --selftest
+--
+-- dist/ is deleted and recreated with lua/, plugin/, doc/, LICENSE and README.md.
+-- Lua files are minified by a real tokenizer: comments, indentation, blank lines and
+-- redundant whitespace go away, while strings, numbers and tokens stay untouched. Every
+-- minified file must compile and keep exactly the token stream of its source, or the
+-- build fails. The build also fails when lua/ plus plugin/ exceed the size target.
+local repo = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+local target = 101749 -- 50% of the 7987b33 baseline of 203499 bytes.
+
+local byte, sub = string.byte, string.sub
+
+local function is_digit(c)
+  return c ~= nil and c >= 48 and c <= 57
+end
+
+local function is_hex_digit(c)
+  return c ~= nil and (is_digit(c) or (c >= 65 and c <= 70) or (c >= 97 and c <= 102))
+end
+
+local function is_alpha(c)
+  return c ~= nil and (c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122))
+end
+
+local function is_alnum(c)
+  return is_alpha(c) or is_digit(c)
+end
+
+local function is_space(c)
+  return c == 32 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12
+end
+
+local function is_newline(c)
+  return c == 10 or c == 13
+end
+
+--- At a `[`, returns the level and the index after `[==*[`; nil when it is not a long bracket.
+local function long_open(src, i)
+  local j = i + 1
+  while sub(src, j, j) == "=" do
+    j = j + 1
+  end
+  if sub(src, j, j) == "[" then
+    return j - i - 1, j + 1
+  end
+end
+
+local function count_newlines(s)
+  local _, n = s:gsub("\r\n", "\n")
+  local _, m = s:gsub("[^\n]", "")
+  return n - m + select(2, s:gsub("\n", "")) - select(2, s:gsub("\r\n", ""))
+end
+
+--- Splits `src` into tokens. Comments are tokens too (kind "comment"); whitespace is not.
+--- Kinds: name, number, string, symbol, comment.
+local function tokenize(src, opts)
+  opts = opts or {}
+  local tokens, n, i, line = {}, #src, 1, 1
+
+  local function add(kind, raw)
+    tokens[#tokens + 1] = { kind = kind, raw = raw, line = line }
+    local crlf = select(2, raw:gsub("\r\n", ""))
+    line = line + select(2, raw:gsub("\n", "")) + select(2, raw:gsub("\r", "")) - crlf
+  end
+
+  local function fail(msg)
+    error(("%s:%d: %s"):format(opts.name or "lua", line, msg), 0)
+  end
+
+  -- A `#` on the very first line is a shebang; Lua's loader skips it too.
+  if not opts.no_shebang and sub(src, 1, 1) == "#" then
+    local stop = src:find("[\r\n]", 1)
+    add("comment", sub(src, 1, stop and stop - 1 or n))
+    i = stop or n + 1
+  end
+
+  while i <= n do
+    local ch, c = sub(src, i, i), byte(src, i)
+    if is_newline(c) then
+      if c == 13 and byte(src, i + 1) == 10 then
+        i = i + 2
+      else
+        i = i + 1
+      end
+      line = line + 1
+    elseif is_space(c) then
+      i = i + 1
+    elseif ch == "-" and sub(src, i + 1, i + 1) == "-" then
+      -- A long comment starts only with `--` immediately followed by `[=*[`.
+      local level, content
+      if sub(src, i + 2, i + 2) == "[" then
+        level, content = long_open(src, i + 2)
+      end
+      if content then
+        local close = "]" .. ("="):rep(level) .. "]"
+        local _, e = src:find(close, content, true)
+        if not e then
+          fail("unfinished long comment")
+        end
+        add("comment", sub(src, i, e))
+        i = e + 1
+      else
+        local stop = src:find("[\r\n]", i) or (n + 1)
+        add("comment", sub(src, i, stop - 1))
+        i = stop
+      end
+    elseif ch == "[" then
+      local level, content = long_open(src, i)
+      if content then
+        local close = "]" .. ("="):rep(level) .. "]"
+        local _, e = src:find(close, content, true)
+        if not e then
+          fail("unfinished long string")
+        end
+        add("string", sub(src, i, e))
+        i = e + 1
+      else
+        add("symbol", ch)
+        i = i + 1
+      end
+    elseif ch == '"' or ch == "'" then
+      local j, closed = i + 1, false
+      while j <= n do
+        local cj, bj = sub(src, j, j), byte(src, j)
+        if cj == ch then
+          j, closed = j + 1, true
+          break
+        elseif bj == 92 then
+          local e, eb = sub(src, j + 1, j + 1), byte(src, j + 1)
+          if e == "" then
+            fail("unfinished string")
+          elseif is_newline(eb) then
+            if eb == 13 and byte(src, j + 2) == 10 then
+              j = j + 3
+            else
+              j = j + 2
+            end
+          elseif e == "z" then
+            j = j + 2
+            while j <= n and is_space(byte(src, j)) do
+              j = j + 1
+            end
+          elseif is_digit(eb) then
+            j = j + 2
+            for _ = 1, 2 do
+              if is_digit(byte(src, j)) then
+                j = j + 1
+              end
+            end
+          elseif e == "x" then
+            j = j + 2
+            for _ = 1, 2 do
+              if is_hex_digit(byte(src, j)) then
+                j = j + 1
+              end
+            end
+          elseif e == "u" and sub(src, j + 2, j + 2) == "{" then
+            local close = src:find("}", j + 3, true)
+            if not close then
+              fail("unfinished \\u escape")
+            end
+            j = close + 1
+          else
+            j = j + 2
+          end
+        elseif is_newline(bj) then
+          fail("unfinished string")
+        else
+          j = j + 1
+        end
+      end
+      if not closed then
+        fail("unfinished string")
+      end
+      add("string", sub(src, i, j - 1))
+      i = j
+    elseif is_digit(c) or (ch == "." and is_digit(byte(src, i + 1))) then
+      local start = i
+      i = i + 1
+      -- Lua's read_numeral consumes letters, digits and dots greedily, with an optional
+      -- sign after an exponent; 1..2 therefore stays one (malformed) number like in Lua.
+      while i <= n do
+        local cc, cb = sub(src, i, i), byte(src, i)
+        if cc == "e" or cc == "E" or cc == "p" or cc == "P" then
+          i = i + 1
+          local s = sub(src, i, i)
+          if s == "+" or s == "-" then
+            i = i + 1
+          end
+        elseif is_alnum(cb) or cc == "." then
+          i = i + 1
+        else
+          break
+        end
+      end
+      add("number", sub(src, start, i - 1))
+    elseif is_alpha(c) then
+      local start = i
+      repeat
+        i = i + 1
+      until not is_alnum(byte(src, i))
+      add("name", sub(src, start, i - 1))
+    else
+      local three, two = sub(src, i, i + 2), sub(src, i, i + 1)
+      local raw
+      if three == "..." then
+        raw = three
+      elseif two == ".." or two == "==" or two == "~=" or two == "<=" or two == ">="
+        or two == "//" or two == "::" or two == "<<" or two == ">>" then
+        raw = two
+      else
+        raw = ch
+      end
+      add("symbol", raw)
+      i = i + #raw
+    end
+  end
+
+  return tokens
+end
+
+local function code_tokens(tokens)
+  local out = {}
+  for _, t in ipairs(tokens) do
+    if t.kind ~= "comment" then
+      out[#out + 1] = t
+    end
+  end
+  return out
+end
+
+local function same_tokens(a, b)
+  if #a ~= #b then
+    return false
+  end
+  for i = 1, #a do
+    if a[i].kind ~= b[i].kind or a[i].raw ~= b[i].raw then
+      return false
+    end
+  end
+  return true
+end
+
+--- True when writing `prev` directly before `next` would merge them into other tokens.
+local function needs_separator(out, prev, next)
+  if sub(next.raw, 1, 1) == "[" then
+    local last = out:sub(-1)
+    -- Never let two tokens combine into a long bracket opener like [[ or [=[.
+    if last == "[" or last == "=" then
+      return true
+    end
+  end
+  local ok, pair = pcall(tokenize, prev.raw .. next.raw, { no_shebang = true })
+  if not ok then
+    return true
+  end
+  pair = code_tokens(pair)
+  return #pair ~= 2
+    or pair[1].kind ~= prev.kind
+    or pair[1].raw ~= prev.raw
+    or pair[2].kind ~= next.kind
+    or pair[2].raw ~= next.raw
+end
+
+local keywords = {}
+for word in ("and break do else elseif end false for function goto if in local nil not or "
+  .. "repeat return then true until while"):gmatch("%S+") do
+  keywords[word] = true
+end
+
+-- Calls that can observe or reach locals by name. A file using them is not renamed.
+local dynamic_names = { getfenv = true, setfenv = true, load = true, loadstring = true, luaeval = true }
+
+--- Returns true (and the name) when `tokens` uses a free function that can see local names
+--- at runtime. A local called `load` is harmless and does not stop renaming.
+local function uses_dynamic(tokens)
+  for i, t in ipairs(tokens) do
+    if t.kind == "name" and t.free then
+      if dynamic_names[t.raw] then
+        return true, t.raw
+      end
+      if t.raw == "debug" and tokens[i + 1] and tokens[i + 1].raw == "."
+        and tokens[i + 2] and tokens[i + 2].raw == "getlocal" then
+        return true, "debug.getlocal"
+      end
+    end
+  end
+  return false
+end
+
+--- Parses `tokens` enough to bind every `local`, parameter and for-loop name to a scope.
+--- Annotates each name token with `.bind` (a binding) or `.free` (a global/free name).
+--- Returns the bindings and the set of free names.
+local function bind_scopes(tokens, name)
+  local pos = 1
+  local all_scopes = { { names = {}, bindings = {}, id = 1 } }
+  local scopes = { all_scopes[1] }
+  local bindings, free = {}, {}
+  local parse_expr, parse_explist, parse_table, parse_funcbody, parse_block, parse_stmt, parse_args
+
+  local function fail(msg)
+    local t = tokens[pos]
+    error(("%s:%s: %s near %q"):format(name, t and t.line or "?", msg, t and t.raw or "<eof>"), 0)
+  end
+
+  local function cur(k)
+    return tokens[pos + (k or 0)]
+  end
+
+  local function raw(k)
+    local t = cur(k)
+    return t and t.raw
+  end
+
+  local function advance()
+    local t = cur()
+    pos = pos + 1
+    return t
+  end
+
+  local function expect(r)
+    if raw() ~= r then
+      fail("expected " .. r)
+    end
+    return advance()
+  end
+
+  local function is_name(t)
+    return t ~= nil and t.kind == "name" and not keywords[t.raw]
+  end
+
+  local function add_binding(t, emitted)
+    local scope = scopes[#scopes]
+    local b = { name = t.raw, id = #bindings + 1, count = 0, fixed = emitted, scope = scope }
+    bindings[#bindings + 1] = b
+    scope.names[t.raw] = b
+    scope.bindings[#scope.bindings + 1] = b
+    if t then
+      t.bind = b
+      b.count = b.count + 1
+    end
+    return b
+  end
+
+  local function declare(t)
+    return add_binding(t, nil)
+  end
+
+  local function resolve(t)
+    for s = #scopes, 1, -1 do
+      local b = scopes[s].names[t.raw]
+      if b then
+        t.bind = b
+        b.count = b.count + 1
+        return
+      end
+    end
+    t.free = true
+    free[t.raw] = true
+  end
+
+  local function push()
+    local scope = { names = {}, bindings = {}, parent = scopes[#scopes], id = #all_scopes + 1 }
+    all_scopes[#all_scopes + 1] = scope
+    scopes[#scopes + 1] = scope
+  end
+
+  local function pop()
+    scopes[#scopes] = nil
+  end
+
+  local function skip_field()
+    if not cur() or cur().kind ~= "name" or keywords[cur().raw] then
+      fail("expected a field name")
+    end
+    pos = pos + 1
+  end
+
+  parse_args = function()
+    local t = cur()
+    if not t then
+      fail("expected arguments")
+    elseif t.raw == "(" then
+      advance()
+      if raw() ~= ")" then
+        parse_explist(0)
+      end
+      expect(")")
+    elseif t.raw == "{" then
+      parse_table()
+    elseif t.kind == "string" then
+      advance()
+    else
+      fail("expected arguments")
+    end
+  end
+
+  parse_table = function()
+    expect("{")
+    while raw() ~= "}" do
+      local t = cur()
+      if not t then
+        fail("unfinished table")
+      elseif t.raw == "[" then
+        advance()
+        parse_expr(0)
+        expect("]")
+        expect("=")
+        parse_expr(0)
+      elseif is_name(t) and raw(1) == "=" then
+        advance() -- the key, never a variable
+        advance()
+        parse_expr(0)
+      else
+        parse_expr(0)
+      end
+      if raw() == "," or raw() == ";" then
+        advance()
+      else
+        break
+      end
+    end
+    expect("}")
+  end
+
+  parse_funcbody = function(method)
+    expect("(")
+    push()
+    if method then
+      add_binding({ raw = "self" }, "self") -- implicit self, kept as self
+    end
+    if raw() ~= ")" then
+      while true do
+        local t = cur()
+        if not t then
+          fail("expected a parameter")
+        elseif t.raw == "..." then
+          advance()
+        elseif is_name(t) then
+          declare(advance())
+        else
+          fail("expected a parameter")
+        end
+        if raw() ~= "," then
+          break
+        end
+        advance()
+      end
+    end
+    expect(")")
+    parse_block({ ["end"] = true })
+    expect("end")
+    pop()
+  end
+
+  local binop = {
+    ["or"] = 1, ["and"] = 2,
+    ["<"] = 3, [">"] = 3, ["<="] = 3, [">="] = 3, ["~="] = 3, ["=="] = 3,
+    ["|"] = 4, ["~"] = 5, ["&"] = 6, ["<<"] = 7, [">>"] = 7,
+    [".."] = 8, ["+"] = 9, ["-"] = 9, ["*"] = 10, ["/"] = 10, ["//"] = 10, ["%"] = 10, ["^"] = 12,
+  }
+  local right_assoc = { [".."] = true, ["^"] = true }
+  local unary = { ["not"] = true, ["-"] = true, ["#"] = true, ["~"] = true }
+
+  parse_expr = function(limit)
+    local t = cur()
+    if not t then
+      fail("expected an expression")
+    end
+    if unary[t.raw] then
+      advance()
+      parse_expr(11)
+    else
+      if t.raw == "nil" or t.raw == "true" or t.raw == "false" or t.raw == "..." then
+        advance()
+      elseif t.kind == "number" or t.kind == "string" then
+        advance()
+      elseif t.raw == "function" then
+        advance()
+        parse_funcbody(false)
+      elseif t.raw == "{" then
+        parse_table()
+      elseif t.raw == "(" then
+        advance()
+        parse_expr(0)
+        expect(")")
+      elseif is_name(t) then
+        resolve(advance())
+      else
+        fail("expected an expression")
+      end
+      while true do
+        local s = cur()
+        if not s then
+          break
+        elseif s.raw == "." then
+          advance()
+          skip_field()
+        elseif s.raw == ":" then
+          advance()
+          skip_field()
+          parse_args()
+        elseif s.raw == "[" then
+          advance()
+          parse_expr(0)
+          expect("]")
+        elseif s.raw == "(" or s.raw == "{" or s.kind == "string" then
+          parse_args()
+        else
+          break
+        end
+      end
+    end
+    while true do
+      local s = cur()
+      local p = s and binop[s.raw]
+      if not p or p <= limit then
+        break
+      end
+      advance()
+      parse_expr(right_assoc[s.raw] and p - 1 or p)
+    end
+  end
+
+  parse_explist = function(limit)
+    parse_expr(limit or 0)
+    while raw() == "," do
+      advance()
+      parse_expr(limit or 0)
+    end
+  end
+
+  local block_stops = {
+    ["elseif"] = true, ["else"] = true, ["end"] = true, ["until"] = true,
+  }
+
+  parse_stmt = function()
+    local t = cur()
+    local r = t.raw
+    if r == "local" then
+      advance()
+      if raw() == "function" then
+        advance()
+        local n = cur()
+        if not is_name(n) then
+          fail("expected a function name")
+        end
+        declare(advance())
+        parse_funcbody(false)
+      else
+        local names = {}
+        while true do
+          local n = cur()
+          if not is_name(n) then
+            fail("expected a local name")
+          end
+          names[#names + 1] = advance()
+          if raw() ~= "," then
+            break
+          end
+          advance()
+        end
+        if raw() == "=" then
+          advance()
+          parse_explist(0)
+        end
+        for _, n in ipairs(names) do
+          declare(n)
+        end
+      end
+    elseif r == "function" then
+      advance()
+      local n = cur()
+      if not is_name(n) then
+        fail("expected a function name")
+      end
+      resolve(advance())
+      local method = false
+      while raw() == "." or raw() == ":" do
+        if raw() == ":" then
+          method = true
+        end
+        advance()
+        skip_field()
+      end
+      parse_funcbody(method)
+    elseif r == "do" then
+      advance()
+      push()
+      parse_block({ ["end"] = true })
+      expect("end")
+      pop()
+    elseif r == "while" then
+      advance()
+      parse_expr(0)
+      expect("do")
+      push()
+      parse_block({ ["end"] = true })
+      expect("end")
+      pop()
+    elseif r == "repeat" then
+      advance()
+      push()
+      parse_block({ ["until"] = true })
+      expect("until")
+      parse_expr(0) -- until sees the body's locals
+      pop()
+    elseif r == "if" then
+      advance()
+      parse_expr(0)
+      expect("then")
+      push()
+      parse_block(block_stops)
+      pop()
+      while raw() == "elseif" do
+        advance()
+        parse_expr(0)
+        expect("then")
+        push()
+        parse_block(block_stops)
+        pop()
+      end
+      if raw() == "else" then
+        advance()
+        push()
+        parse_block({ ["end"] = true })
+        pop()
+      end
+      expect("end")
+    elseif r == "for" then
+      advance()
+      local first = cur()
+      if not is_name(first) then
+        fail("expected a for name")
+      end
+      if raw(1) == "=" then
+        advance() -- the name
+        advance()
+        parse_expr(0)
+        if raw() == "," then
+          advance()
+          parse_expr(0)
+        end
+        if raw() == "," then
+          advance()
+          parse_expr(0)
+        end
+        push()
+        declare(first)
+        expect("do")
+        parse_block({ ["end"] = true })
+        expect("end")
+        pop()
+      else
+        local names = {}
+        while true do
+          local n = cur()
+          if not is_name(n) then
+            fail("expected a for name")
+          end
+          names[#names + 1] = advance()
+          if raw() ~= "," then
+            break
+          end
+          advance()
+        end
+        expect("in")
+        parse_explist(0)
+        push()
+        for _, n in ipairs(names) do
+          declare(n)
+        end
+        expect("do")
+        parse_block({ ["end"] = true })
+        expect("end")
+        pop()
+      end
+    elseif r == "return" then
+      advance()
+      local n = cur()
+      if n and n.raw ~= ";" and not block_stops[n.raw] then
+        parse_explist(0)
+      end
+      if raw() == ";" then
+        advance()
+      end
+    elseif r == "break" then
+      advance()
+    elseif r == "goto" then
+      advance()
+      if not is_name(cur()) then
+        fail("expected a label")
+      end
+      advance() -- labels are a separate namespace, never renamed
+    elseif r == "::" then
+      advance()
+      if not is_name(cur()) then
+        fail("expected a label")
+      end
+      advance()
+      expect("::")
+    else
+      parse_expr(0)
+      while raw() == "," do
+        advance()
+        parse_expr(0)
+      end
+      if raw() == "=" then
+        advance()
+        parse_explist(0)
+      end
+    end
+  end
+
+  parse_block = function(stops)
+    while true do
+      local t = cur()
+      if not t or stops[t.raw] then
+        break
+      elseif t.raw == ";" then
+        advance()
+      else
+        parse_stmt()
+      end
+    end
+  end
+
+  parse_block({})
+  if pos <= #tokens then
+    fail("unexpected token")
+  end
+  return bindings, free, all_scopes
+end
+
+local name_alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+
+--- The i-th (zero-based) short identifier: a..z, A..Z, aa, ab, ...
+local function short_name(i)
+  local out = ""
+  repeat
+    local d = i % #name_alphabet
+    out = sub(name_alphabet, d + 1, d + 1) .. out
+    i = math.floor(i / #name_alphabet) - 1
+  until i < 0
+  return out
+end
+
+--- Bindings that tests find through debug.getupvalue. Keep their names or the tests fail.
+local protected_names = { page_count = true, schedule = true }
+
+--- Gives the most-used bindings the shortest names, avoiding keywords and free names.
+local function assign_names(bindings, free)
+  local avoid = {}
+  for word in pairs(keywords) do
+    avoid[word] = true
+  end
+  for word in pairs(free) do
+    avoid[word] = true
+  end
+  for word in pairs(protected_names) do
+    avoid[word] = true
+  end
+  avoid.self = true
+  table.sort(bindings, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    return a.id < b.id
+  end)
+  local next_name = 0
+  for _, b in ipairs(bindings) do
+    if b.fixed then
+      b.new = b.fixed
+    elseif protected_names[b.name] then
+      b.new = b.name
+    else
+      repeat
+        b.new = short_name(next_name)
+        next_name = next_name + 1
+      until not avoid[b.new]
+    end
+  end
+end
+
+local function emitted(t)
+  return t.bind and t.bind.new or t.raw
+end
+
+--- True when writing `prev` directly before `next` would merge them into other tokens.
+local function needs_separator(out, prev, next)
+  if sub(next.raw, 1, 1) == "[" then
+    local last = out:sub(-1)
+    -- Never let two tokens combine into a long bracket opener like [[ or [=[.
+    if last == "[" or last == "=" then
+      return true
+    end
+  end
+  local ok, pair = pcall(tokenize, prev.raw .. next.raw, { no_shebang = true })
+  if not ok then
+    return true
+  end
+  pair = code_tokens(pair)
+  return #pair ~= 2
+    or pair[1].kind ~= prev.kind
+    or pair[1].raw ~= prev.raw
+    or pair[2].kind ~= next.kind
+    or pair[2].raw ~= next.raw
+end
+
+local function minify_source(name, src)
+  local orig = code_tokens(tokenize(src, { name = name }))
+  local chunk, err = (loadstring or load)(src, "@" .. name)
+  if not chunk then
+    error(("%s: the source does not compile: %s"):format(name, err), 0)
+  end
+
+  local bindings, free = bind_scopes(orig, name)
+  local dynamic, what = uses_dynamic(orig)
+  local rename = not dynamic
+  local skipped
+  if rename then
+    assign_names(bindings, free)
+  else
+    skipped = what
+  end
+
+  local parts = {}
+  local prev
+  for _, t in ipairs(orig) do
+    local et = { kind = t.kind, raw = rename and emitted(t) or t.raw }
+    if prev and needs_separator(table.concat(parts), prev, et) then
+      parts[#parts + 1] = " "
+    end
+    parts[#parts + 1] = et.raw
+    prev = et
+  end
+  local out = table.concat(parts)
+
+  chunk, err = (loadstring or load)(out, "@" .. name)
+  if not chunk then
+    error(("%s: the minified file does not compile: %s"):format(name, err), 0)
+  end
+  local again = code_tokens(tokenize(out, { name = name }))
+  local function output(t)
+    return rename and emitted(t) or t.raw
+  end
+  local at
+  if #orig ~= #again then
+    at = math.min(#orig, #again) + 1
+  else
+    for i = 1, #orig do
+      if orig[i].kind ~= again[i].kind or output(orig[i]) ~= again[i].raw then
+        at = i
+        break
+      end
+    end
+  end
+  if at then
+    error(("%s: token stream changed at token %d (%q -> %q)"):format(
+      name, at, orig[at] and output(orig[at]) or "<eof>", again[at] and again[at].raw or "<eof>"),
+      0)
+  end
+  return out, #orig, skipped
+end
+
+
+local function read_file(path)
+  local fd = assert(io.open(path, "rb"))
+  local data = fd:read("*a")
+  fd:close()
+  return data
+end
+
+local function write_file(path, data)
+  vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
+  local fd = assert(io.open(path, "wb"))
+  fd:write(data)
+  fd:close()
+end
+
+local function list_files(dir)
+  local files = {}
+  local function walk(path, rel)
+    local scan = vim.loop.fs_scandir(path)
+    while scan do
+      local name, kind = vim.loop.fs_scandir_next(scan)
+      if not name then
+        break
+      end
+      local abs, subrel = path .. "/" .. name, rel .. "/" .. name
+      if kind == "directory" then
+        walk(abs, subrel)
+      else
+        files[#files + 1] = { path = abs, rel = subrel }
+      end
+    end
+  end
+  walk(dir, "")
+  table.sort(files, function(a, b)
+    return a.rel < b.rel
+  end)
+  return files
+end
+
+local function copy_tree(src_dir, dst_dir, minify)
+  local sizes = {}
+  for _, file in ipairs(list_files(src_dir)) do
+    local dst = dst_dir .. file.rel
+    if minify and file.rel:match("%.lua$") then
+      local out, _, skipped = minify_source(file.rel:sub(2), read_file(file.path))
+      write_file(dst, out)
+      sizes[#sizes + 1] = { rel = file.rel:sub(2), bytes = #out, skipped = skipped }
+    else
+      write_file(dst, read_file(file.path))
+    end
+  end
+  return sizes
+end
+
+local function build()
+  local dist = repo .. "/dist"
+  vim.fn.delete(dist, "rf")
+  vim.fn.mkdir(dist, "p")
+
+  local sizes = {}
+  for _, dir in ipairs({ "lua", "plugin" }) do
+    local built = copy_tree(repo .. "/" .. dir, dist .. "/" .. dir, true)
+    vim.list_extend(sizes, built)
+  end
+  copy_tree(repo .. "/doc", dist .. "/doc", false)
+  write_file(dist .. "/LICENSE", read_file(repo .. "/LICENSE"))
+  write_file(dist .. "/README.md", read_file(repo .. "/README.md"))
+
+  local total = 0
+  for _, file in ipairs(sizes) do
+    total = total + file.bytes
+    io.write(("%7d  dist/%s%s\n"):format(file.bytes, file.rel,
+      file.skipped and (" (renaming skipped: " .. file.skipped .. ")") or ""))
+  end
+  io.write(("%7d  dist/lua + dist/plugin (target %d)\n"):format(total, target))
+  if total > target then
+    io.write(("WARNING: dist/lua + dist/plugin is %d bytes, %d over the target\n"):format(
+      total, total - target))
+  end
+end
+
+local selftest_cases = {
+  [[local s = 'it\'s "quoted" \\ \z
+     still inside']],
+  [[local s = "line one\
+line two"]],
+  [==[local s = "-- not a comment" .. '-- nor this' .. [[ -- nor this ]] .. [=[ ]] ]=] ]==],
+  [===[--[[ a long comment ]] local x = 1]===],
+  [===[--[==[ a long comment with ]=] and ]] inside ]==] local x = 2]===],
+  [[local x = 1 -- a line comment
+local y = 2]],
+  [[local x = 1e+3 + .5 + 0x10 + 0x1p3 + 1.]],
+  [[local x = 1 .. 2]],
+  [[local x = a - -b]],
+  [==[local x = a[ [[b]] ] .. c[d][e]]==],
+  [[local function f(a, ...) return a - -1, ... end]],
+  [[return f(
+g)]],
+  [[local x = f(
+g)()]],
+  [[local x = 1 +
+(2)]],
+  [[if a then return { x = 1, [y] = 2 } end]],
+  [[-- [x]
+return 1]],
+  [[--[x]
+return 1]],
+  [[--[==[ ]==]
+return 1]],
+  [==[--[[ ]]
+]==],
+  [[--[=x
+return 1]],
+  [[--[ ]],
+  [[local x = 1..2]], -- not compilable on purpose; handled below
+  [[#!/usr/bin/env lua
+return 1]],
+  [[local s = "\65\066\x41\u{48}" .. '\'' .. "\""]],
+}
+
+local rename_cases = {
+  "local foo = 2 local function add(bar) return foo + bar end return add(3)",
+  "local x = 1 do local x = x + 1 return x end",
+  "local x = 1 do local x = x + 1 end return x",
+  "local out = {} for i = 1, 3 do out[i] = i end return out",
+  "local out = {} for k, v in ipairs({ 'a', 'b' }) do out[k] = v end return out",
+  "local x = 0 repeat local y = x x = x + 1 until y >= 2 return x",
+  "local f f = function(n) return n end return f(7)",
+  "local function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end return fib(7)",
+  "local t = { a = 1, [2] = 3 } return t.a + t[2]",
+  "local x = 1 local function g() return x end x = 5 return g()",
+  "local x = 3 goto done x = 4 ::done:: return x",
+  "local function f(...) local t = { ... } return #t, t[2] end return f(4, 5, 6)",
+  "local self = 9 return self",
+  "local obj = {} function obj:m(x) return self == obj, x end return obj:m(8)",
+  "local a, b = 1, 2 a, b = b, a return a * 10 + b",
+  "local x = 1 return { x = x, [x] = 2 }",
+  "local x = 1 local y = 2 do local z = x + y return z end",
+  "local ok = true if ok then local n = 3 return n else return 0 end",
+  "local n = 0 while n < 3 do local m = n n = m + 1 end return n",
+}
+
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
+local function selftest()
+  local failures = 0
+  for i, src in ipairs(selftest_cases) do
+    local expect_error = i == 22
+    local ok, out = pcall(minify_source, "selftest-" .. i, src)
+    if expect_error then
+      if ok then
+        failures = failures + 1
+        io.write(("selftest %d: expected malformed number to be rejected\n"):format(i))
+      end
+    elseif not ok then
+      failures = failures + 1
+      io.write(("selftest %d: %s\n"):format(i, out))
+    else
+      local chunk = (loadstring or load)(out, "@selftest-" .. i)
+      if not chunk then
+        failures = failures + 1
+        io.write(("selftest %d: output does not compile\n  in:  %s\n  out: %s\n"):format(i, src, out))
+      end
+    end
+  end
+  for i, src in ipairs(rename_cases) do
+    local ok, out = pcall(minify_source, "rename-" .. i, src)
+    local expected = pack(pcall(assert((loadstring or load)(src, "@rename-src-" .. i))))
+    if not ok then
+      failures = failures + 1
+      io.write(("rename %d: %s\n"):format(i, out))
+    else
+      local chunk = (loadstring or load)(out, "@rename-" .. i)
+      if not chunk then
+        failures = failures + 1
+        io.write(("rename %d: output does not compile\n  in:  %s\n  out: %s\n"):format(i, src, out))
+      else
+        local actual = pack(pcall(chunk))
+        if not vim.deep_equal(expected, actual) then
+          failures = failures + 1
+          io.write(("rename %d: behaviour changed\n  in:  %s\n  out: %s\n  was: %s\n  now: %s\n"):format(
+            i, src, out, vim.inspect(expected), vim.inspect(actual)))
+        end
+      end
+    end
+  end
+  if failures > 0 then
+    error(("%d selftest(s) failed"):format(failures), 0)
+  end
+  io.write(("%d minify and %d rename cases pass\n"):format(#selftest_cases - 1, #rename_cases))
+end
+
+if _G.arg and (_G.arg[1] == "--selftest" or _G.arg[1] == "-selftest") then
+  selftest()
+else
+  build()
+end

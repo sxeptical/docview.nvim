@@ -1,10 +1,14 @@
 NVIM ?= nvim
 
-.PHONY: test helptags
+.PHONY: test helptags dist
 
 # Run all tests, or some: make test FILES="tests/edit_spec.lua"
 test:
 	$(NVIM) --headless -u NONE -l tests/run.lua $(FILES)
+
+# Build the minified release in dist/.
+dist:
+	$(NVIM) -l tools/dist.lua
 
 # Fails on duplicate or broken tags in doc/docview.txt.
 helptags:
