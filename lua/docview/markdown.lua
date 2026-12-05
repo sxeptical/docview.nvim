@@ -1139,7 +1139,10 @@ function blocks(lines, base, max, opts, depth)
   depth = depth or 0
   local out, longest, i = {}, 0, 1
   local function put(rows, unbreakable)
-    vim.list_extend(out, rows)
+    local n = #out
+    for k = 1, #rows do
+      out[n + k] = rows[k]
+    end
     longest = math.max(longest, unbreakable or 0)
   end
   local function blank(line)
@@ -1154,6 +1157,13 @@ function blocks(lines, base, max, opts, depth)
       return false
     end
     return line:match("^%s*$") ~= nil
+  end
+  local function strip(line)
+    local b = line:byte(1)
+    if b == 32 or b == 9 or b == 11 or b == 12 or b == 13 then
+      return (line:gsub("^%s+", ""))
+    end
+    return line
   end
   -- The lines of an item whose text starts `indent` columns in, from line `i`.
   local function item(first, indent)
@@ -1258,7 +1268,7 @@ function blocks(lines, base, max, opts, depth)
       i = i + 1
     else
       -- A paragraph, up to a blank line or something else.
-      local para, level = { (line:gsub("^%s+", opts.reflow and "" or "%0")) }, nil
+      local para, level = { opts.reflow and strip(line) or line }, nil
       i = i + 1
       while not blank(lines[i]) do
         local l = lines[i]
@@ -1275,10 +1285,10 @@ function blocks(lines, base, max, opts, depth)
           or (not opts.reflow and list_marker(l)) then
           break
         end
-        para[#para + 1] = opts.reflow and l:gsub("^%s+", "") or l
+        para[#para + 1] = opts.reflow and strip(l) or l
         i = i + 1
       end
-      local text = table.concat(para, "\n")
+      local text = #para == 1 and para[1] or table.concat(para, "\n")
       if level then
         put(heading(text:gsub("\n", " "), level, max, src, opts))
       else
