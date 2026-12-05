@@ -23,14 +23,78 @@ local function stat(path)
   return vim.uv.fs_stat(path)
 end
 
-local function size_of(dir)
+-- The first line of a file, as readfile()[1] would give it; nil when it can't be read.
+-- Opening it directly is much cheaper than filereadable() and readfile() on every folder.
+local function read_first_line(path)
+  local fd = io.open(path, "rb")
+  if not fd then
+    return nil
+  end
+  local line = fd:read("*l")
+  fd:close()
+  return line
+end
+
+-- The next entry of a scandir handle, with the type vim.fs.dir would give ("unknown" when
+-- the filesystem leaves it out and lstat can't tell).
+local function next_entry(handle, dir)
+  local name, kind = vim.uv.fs_scandir_next(handle)
+  if not name then
+    return nil
+  end
+  if kind == nil then
+    local st = vim.uv.fs_lstat(dir .. "/" .. name)
+    kind = st and st.type or "unknown"
+  end
+  return name, kind
+end
+
+local dir_size ---@type fun(dir: string, depth: integer): number
+
+-- The total size of the files under `dir`, down to `depth` levels (as vim.fs.dir's depth).
+function dir_size(dir, depth)
   local total = 0
-  for name, kind in vim.fs.dir(dir, { depth = 20 }) do
+  local handle = vim.uv.fs_scandir(dir)
+  while handle do
+    local name, kind = next_entry(handle, dir)
+    if not name then
+      break
+    end
     if kind == "file" then
       local st = stat(dir .. "/" .. name)
       total = total + (st and st.size or 0)
+    elseif kind == "directory" and depth > 1 then
+      total = total + dir_size(dir .. "/" .. name, depth - 1)
     end
   end
+  return total
+end
+
+local remove_tree ---@type fun(dir: string, depth: integer): number
+
+-- Deletes a folder and everything in it, returning the size of its files (to `depth`
+-- levels, as dir_size counts them). One pass, instead of sizing and then deleting.
+function remove_tree(dir, depth)
+  local total = 0
+  local handle = vim.uv.fs_scandir(dir)
+  while handle do
+    local name, kind = next_entry(handle, dir)
+    if not name then
+      break
+    end
+    local full = dir .. "/" .. name
+    if kind == "directory" then
+      total = total + remove_tree(full, depth > 1 and depth - 1 or 0)
+      vim.uv.fs_rmdir(full)
+    else
+      if depth > 0 and kind == "file" then
+        local st = stat(full)
+        total = total + (st and st.size or 0)
+      end
+      vim.uv.fs_unlink(full)
+    end
+  end
+  vim.uv.fs_rmdir(dir)
   return total
 end
 
@@ -80,9 +144,8 @@ function M.prune(on_done)
   local root = M.root()
 
   local function remove_dir(dir)
-    report.freed = report.freed + size_of(dir)
+    report.freed = report.freed + remove_tree(dir, 20)
     report.documents = report.documents + 1
-    vim.fn.delete(dir, "rf")
   end
   local function remove_file(file, st)
     report.freed = report.freed + (st and st.size or 0)
@@ -98,10 +161,55 @@ function M.prune(on_done)
     end
   end
 
+  -- Adds up what is left in `dir` and deletes the zoomed-in renders that are too old;
+  -- returns the size and whether anything was deleted (that changes the folder's time).
+  local base, zoom_limit = require("docview").config.pages.dpi, cfg.zoom_age_days * DAY
+  local function scan_documents_dir(dir)
+    local total, deleted = 0, false
+    local handle = vim.uv.fs_scandir(dir)
+    while handle do
+      local name, kind = vim.uv.fs_scandir_next(handle)
+      if not name then
+        break
+      end
+      local full = dir .. "/" .. name
+      if kind == nil then
+        local lst = vim.uv.fs_lstat(full)
+        kind = lst and lst.type or "unknown"
+      end
+      if kind == "file" then
+        local fst = vim.uv.fs_lstat(full)
+        local old_zoom
+        if fst and now - fst.mtime.sec > zoom_limit then
+          -- Only old files can be zoomed-in renders; fresh ones skip the name parsing.
+          local dpi = name:match("^page%-%d+%-(%d+)%.png$")
+          old_zoom = dpi and tonumber(dpi) ~= base
+        end
+        if old_zoom then
+          report.freed = report.freed + fst.size
+          report.files = report.files + 1
+          vim.fn.delete(full)
+          deleted = true
+        else
+          total = total + (fst and fst.size or 0)
+        end
+      elseif kind == "directory" then
+        total = total + dir_size(full, 19)
+      end
+    end
+    return total, deleted
+  end
+
   local function run()
     local entries = {}
-    if vim.fn.isdirectory(root) == 1 then
-      for name, kind in vim.fs.dir(root) do
+    local root_st = stat(root)
+    if root_st and root_st.type == "directory" then
+      local handle = vim.uv.fs_scandir(root)
+      while handle do
+        local name, kind = next_entry(handle, root)
+        if not name then
+          break
+        end
         local dir = root .. "/" .. name
         if kind ~= "directory" or in_use(dir) then
           -- leave files and folders being shown alone
@@ -117,25 +225,23 @@ function M.prune(on_done)
             end
           end
         elseif name:match("^%x+%-%x+$") then
-          local st = stat(dir)
-          local source = (vim.fn.filereadable(dir .. "/source") == 1 and vim.fn.readfile(dir .. "/source")[1]) or nil
-          if not st or not source or current_name(source) ~= name then
-            -- The document was deleted or has changed since: this version is never shown again.
-            remove_dir(dir)
-          elseif now - st.mtime.sec > cfg.max_age_days * DAY then
+          local used = vim.fn.getftime(dir)
+          if used < 0 or now - used > cfg.max_age_days * DAY then
+            -- Gone, or too old to be shown again, whatever the document says.
             remove_dir(dir)
           else
-            local base = require("docview").config.pages.dpi
-            for file in vim.fs.dir(dir) do
-              local dpi = tonumber(file:match("^page%-%d+%-(%d+)%.png$") or "")
-              local fst = dpi and dpi ~= base and stat(dir .. "/" .. file)
-              if fst and now - fst.mtime.sec > cfg.zoom_age_days * DAY then
-                remove_file(dir .. "/" .. file, fst)
+            local source = read_first_line(dir .. "/source")
+            if not source or current_name(source) ~= name then
+              -- The document was deleted or has changed since: this version is never shown again.
+              remove_dir(dir)
+            else
+              local size, deleted = scan_documents_dir(dir)
+              if deleted then
+                -- Deleting files touches the folder; put back the time it was last used.
+                vim.uv.fs_utime(dir, used, used)
               end
+              entries[#entries + 1] = { dir = dir, used = used, size = size }
             end
-            -- Deleting files touches the folder; keep its time as "last used".
-            vim.uv.fs_utime(dir, st.atime.sec, st.mtime.sec)
-            entries[#entries + 1] = { dir = dir, used = st.mtime.sec, size = size_of(dir) }
           end
         end
         pause()
@@ -245,9 +351,8 @@ function M.clear(on_done)
   local report, kept = { freed = 0, documents = 0, files = 0 }, 0
   local function remove(path, kind)
     if kind == "directory" then
-      report.freed = report.freed + size_of(path)
+      report.freed = report.freed + remove_tree(path, 20)
       report.documents = report.documents + 1
-      vim.fn.delete(path, "rf")
     else
       local st = stat(path)
       report.freed = report.freed + (st and st.size or 0)

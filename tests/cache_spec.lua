@@ -149,3 +149,94 @@ test("prune keeps the newest versions of each document", function()
   wait_for(cache.prune)
   eq(require("docview").config.cache.backups_keep, #history.versions_in(dir))
 end)
+
+-- A cache folder for `file` as pages.cache_dir() names it, with the file as its source.
+local function doc_dir(file)
+  local st = vim.uv.fs_stat(file)
+  local key = table.concat({ file, st.size, st.mtime.sec, st.mtime.nsec }, ":")
+  local dir = ("%s/%s-%s"):format(cache.root(), vim.fn.sha256(file):sub(1, 12), vim.fn.sha256(key):sub(1, 12))
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ file }, dir .. "/source")
+  return dir
+end
+
+local function write_bytes(file, bytes)
+  touch(file)
+  local fd = assert(io.open(file, "wb"))
+  fd:write(string.rep("x", bytes))
+  fd:close()
+  return bytes
+end
+
+test("prune reports exactly what it frees and deletes stale, aged and zoomed renders", function()
+  vim.fn.delete(cache.root(), "rf")
+  local cfg = require("docview").config.cache
+  local base = require("docview").config.pages.dpi
+  local now = os.time()
+  local freed = 0
+  local function document(name)
+    local file = tempdir() .. "/" .. name
+    touch(file)
+    return file
+  end
+
+  -- A current document: its old zoomed-in render goes, the document stays.
+  local current = doc_dir(document("current.pdf"))
+  write_bytes(current .. "/page-0001-" .. base .. ".png", 100)
+  local zoom = current .. "/page-0001-" .. (base * 2) .. ".png"
+  write_bytes(zoom, 200)
+  vim.uv.fs_utime(zoom, now - (cfg.zoom_age_days * 86400 + 60), now - (cfg.zoom_age_days * 86400 + 60))
+  vim.uv.fs_utime(current, now - 3 * 86400, now - 3 * 86400)
+  freed = freed + 200
+
+  -- A document not opened for too long, and one that changed since it was cached.
+  local aged = doc_dir(document("aged.pdf"))
+  write_bytes(aged .. "/page-0001-" .. base .. ".png", 300)
+  vim.uv.fs_utime(aged, now - (cfg.max_age_days * 86400 + 60), now - (cfg.max_age_days * 86400 + 60))
+  local changed = doc_dir(document("changed.pdf"))
+  write_bytes(changed .. "/page-0001-" .. base .. ".png", 400)
+  vim.fn.writefile({ "changed" }, vim.fn.readfile(changed .. "/source")[1])
+
+  for _, dir in ipairs({ aged, changed }) do
+    for name, kind in vim.fs.dir(dir) do
+      if kind == "file" then
+        freed = freed + vim.uv.fs_stat(dir .. "/" .. name).size
+      end
+    end
+  end
+
+  local report = (wait_for(cache.prune))[1]
+  eq(1, vim.fn.isdirectory(current))
+  eq(0, vim.fn.filereadable(zoom))
+  eq(0, vim.fn.isdirectory(aged))
+  eq(0, vim.fn.isdirectory(changed))
+  -- Deleting the zoomed-in render must not make the document look just used.
+  eq(now - 3 * 86400, vim.uv.fs_stat(current).mtime.sec)
+  eq(2, report.documents)
+  eq(1, report.files)
+  eq(freed, report.freed)
+end)
+
+test("prune deletes the least recently used documents above the size limit", function()
+  vim.fn.delete(cache.root(), "rf")
+  local cfg = require("docview").config.cache
+  local old_limit, now = cfg.max_size_mb, os.time()
+  local dirs = {}
+  for i = 1, 3 do
+    local file = tempdir() .. "/doc" .. i .. ".pdf"
+    touch(file)
+    local dir = doc_dir(file)
+    write_bytes(dir .. "/page-0001-" .. require("docview").config.pages.dpi .. ".png", 1000)
+    vim.uv.fs_utime(dir, now - (4 - i) * 60, now - (4 - i) * 60)
+    dirs[i] = dir
+  end
+  cfg.max_size_mb = 2500 / 1024 / 1024
+  local ok, result = pcall(wait_for, cache.prune)
+  cfg.max_size_mb = old_limit
+  assert(ok, result)
+  local report = result[1]
+  eq(0, vim.fn.isdirectory(dirs[1]))
+  eq(1, vim.fn.isdirectory(dirs[2]))
+  eq(1, vim.fn.isdirectory(dirs[3]))
+  eq(1, report.documents)
+end)
