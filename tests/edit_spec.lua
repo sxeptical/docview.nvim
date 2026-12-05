@@ -39,6 +39,24 @@ test("csv_to_sheets names a sheet without a header", function()
   eq("Sheet1", edit.csv_to_sheets({ "1,2" })[1].name)
 end)
 
+test("csv_to_sheets limits sheet names by characters, not bytes", function()
+  -- Excel counts characters (31 at most), so a name within the limit stays as it is,
+  -- even when it is longer in UTF-8 bytes.
+  local name = string.rep("漢", 20)
+  eq(name, edit.csv_to_sheets({ "### Sheet: " .. name })[1].name)
+  -- A name over the limit is cut to 31 characters, never through a UTF-8 character.
+  local cut = edit.csv_to_sheets({ "### Sheet: " .. string.rep("é", 40) })[1].name
+  eq(string.rep("é", 31), cut)
+  eq(31, vim.fn.strchars(cut))
+  eq(#cut, vim.fn.strchars(cut) * 2)
+  -- The suffix for a repeated name counts characters too.
+  local sheets = edit.csv_to_sheets({
+    "### Sheet: " .. string.rep("é", 31),
+    "### Sheet: " .. string.rep("é", 31),
+  })
+  eq(string.rep("é", 27) .. " (2)", sheets[2].name)
+end)
+
 test("a spreadsheet survives editing as CSV", function()
   skip_unless("zip", "unzip")
   local ooxml = require("docview.ooxml")

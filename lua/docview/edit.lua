@@ -142,12 +142,13 @@ function M.csv_to_sheets(lines)
       s.rows[#s.rows] = nil
     end
     -- Excel rejects names over 31 characters, with []:*?/\ or used twice.
-    local base = vim.trim(s.name):gsub("[%[%]:*?/\\]", "_"):sub(1, 31)
+    local base = vim.trim(s.name):gsub("[%[%]:*?/\\]", "_")
+    base = vim.fn.strcharpart(base, 0, 31)
     base = base ~= "" and base or "Sheet"
     local name, n = base, 2
     while used[name:lower()] do
       local suffix = (" (%d)"):format(n)
-      name, n = base:sub(1, 31 - #suffix) .. suffix, n + 1
+      name, n = vim.fn.strcharpart(base, 0, 31 - #suffix) .. suffix, n + 1
     end
     used[name:lower()] = true
     s.name = name
