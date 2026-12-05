@@ -489,8 +489,14 @@ function M.save(buf, target)
     return notify(("not saved: %s can't become %s (.%s); :w name.%s writes the %s as it is"):format(text, into, ext, own, text), vim.log.levels.ERROR)
   end
 
-  -- Build next to the target so the final rename is atomic.
-  local tmp = ("%s/.%s.docview-%d.%s"):format(vim.fn.fnamemodify(target, ":h"), vim.fn.fnamemodify(target, ":t"), vim.uv.os_getpid(), ext)
+  -- Build next to the target so the final rename is atomic. The temporary name is short
+  -- and hashed: the target's own name plus a suffix can exceed the file name limit.
+  local tmp = ("%s/.docview-save-%d-%s.%s"):format(
+    vim.fn.fnamemodify(target, ":h"),
+    vim.uv.os_getpid(),
+    vim.fn.sha256(target):sub(1, 12),
+    ext
+  )
   local built, ok, err = pcall(build, s, lines, ext, tmp)
   if not built then
     ok, err = false, ok

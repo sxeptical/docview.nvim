@@ -144,6 +144,34 @@ test(":w to a folder that doesn't exist reports the error", function()
   truthy(seen[1].msg:find("not written", 1, true), seen[1].msg)
 end)
 
+test("saving a document whose name is near the file name limit works", function()
+  skip_unless("zip", "unzip")
+  local ooxml = require("docview.ooxml")
+  local dir = tempdir()
+  -- The name fits on disk, but a temporary name made from it plus a suffix would not.
+  local source = dir .. "/" .. string.rep("a", 245) .. ".xlsx"
+  vim.fn.writefile({ "original" }, source)
+  local buf = vim.api.nvim_create_buf(true, false)
+  edit.sessions[buf] = { source = source, ext = "xlsx", fmt = edit.formats.xlsx, dir = dir }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "### Sheet: S", "a,1" })
+  vim.bo[buf].modified = true
+  local seen = notifications(function()
+    edit.save(buf, "")
+  end)
+  local sheets = ooxml.xlsx_sheets(source)
+  edit.stop(buf)
+  truthy(sheets, "the saved document can be read back")
+  eq({ "a", "1" }, sheets[1].rows[1])
+  local saved
+  for _, msg in ipairs(seen) do
+    if msg.msg:find("saved", 1, true) then
+      saved = msg
+    end
+  end
+  truthy(saved, vim.inspect(seen))
+  eq(vim.log.levels.INFO, saved.level)
+end)
+
 test("editing a .docx without zip keeps the styles and warns", function()
   skip_unless("pandoc")
   local dir = tempdir()
