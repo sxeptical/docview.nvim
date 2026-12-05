@@ -144,6 +144,30 @@ test("a late conversion does not replace an unreadable document's message", func
   end
 end)
 
+test("a converter that runs too long is reported as timed out", function()
+  local old_timeout, old = docview.config.timeout, docview.converters.tst
+  docview.config.timeout = 100
+  docview.converters.tst = {
+    { name = "slow", available = function() return true end, argv = function() return { "sleep", "5" } end },
+  }
+  local ok, err = pcall(function()
+    local text, errors = docview.convert("/tmp/x.tst", "tst")
+    eq(nil, text)
+    truthy(errors[1]:find("timed out", 1, true), errors[1])
+    local done, got, async_errors = false, nil, nil
+    docview.convert_async("/tmp/x.tst", "tst", function(t, e)
+      got, async_errors, done = t, e, true
+    end)
+    truthy(vim.wait(5000, function() return done end), "convert_async did not finish")
+    eq(nil, got)
+    truthy(async_errors[1]:find("timed out", 1, true), async_errors[1])
+  end)
+  docview.config.timeout, docview.converters.tst = old_timeout, old
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 test("text_lines turns a failure into advice", function()
   local lines, ft = docview.text_lines("/x/doc.pptx", "pptx", nil, { "built-in: failed" })
   eq("text", ft)
