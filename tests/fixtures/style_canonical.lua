@@ -38,9 +38,11 @@ local function sorted(list)
   return list
 end
 
--- What is actually drawn: per byte a conceal and the highest-priority highlight, plus the
--- virtual text/lines, line highlights and signs. Concealing a byte with itself is not a
--- conceal (it is how the old code coloured text without changing it).
+-- What is actually drawn: per byte a conceal and the full stack of highlights covering it
+-- (lowest priority first, later marks after equal priorities; a group that is applied again
+-- later makes its earlier occurrence irrelevant), plus the virtual text/lines, line
+-- highlights and signs. Concealing a byte with itself is not a conceal (it is how the old
+-- code coloured text without changing it).
 function M.capture(style, mode, lines)
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(buf)
@@ -58,11 +60,11 @@ function M.capture(style, mode, lines)
   local best = {}
   local function cell(row, col)
     best[row] = best[row] or {}
-    best[row][col] = best[row][col] or {}
+    best[row][col] = best[row][col] or { hl = {} }
     return best[row][col]
   end
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, style.ns, 0, -1, { details = true })) do
-    local row, col, d = mark[2], mark[3], mark[4]
+    local id, row, col, d = mark[1], mark[2], mark[3], mark[4]
     local last = d.end_col or (col + 1)
     if last <= col then
       last = col + 1
@@ -81,10 +83,7 @@ function M.capture(style, mode, lines)
     end
     if d.hl_group then
       for c = col, last - 1 do
-        local at = cell(row, c)
-        if not at.hl_priority or (d.priority or 0) >= at.hl_priority then
-          at.hl, at.hl_priority = d.hl_group, d.priority or 0
-        end
+        table.insert(cell(row, c).hl, { hl = d.hl_group, priority = d.priority or 0, id = id })
       end
     end
     if d.line_hl_group then
@@ -115,7 +114,25 @@ function M.capture(style, mode, lines)
   local flat = {}
   for row, cols in pairs(best) do
     for col, at in pairs(cols) do
-      flat[#flat + 1] = { row = row, col = col, conceal = at.conceal, hl = at.hl }
+      -- Neovim draws higher priorities last; at equal priority, later-created marks (higher
+      -- ids) come last too. A group applied again later overrides its earlier application.
+      table.sort(at.hl, function(a, b)
+        if a.priority ~= b.priority then
+          return a.priority < b.priority
+        end
+        return a.id < b.id
+      end)
+      local seen, stack = {}, {}
+      for i = #at.hl, 1, -1 do
+        local h = at.hl[i]
+        if not seen[h.hl] then
+          seen[h.hl] = true
+          table.insert(stack, 1, { hl = h.hl, priority = h.priority })
+        end
+      end
+      if #stack > 0 then
+        flat[#flat + 1] = { row = row, col = col, conceal = at.conceal, stack = stack }
+      end
     end
   end
   style.stop(buf)
