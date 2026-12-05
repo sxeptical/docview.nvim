@@ -107,7 +107,7 @@ local function fill_buffer(buf, lines, width, reflow)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, out)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
-  -- Neighbouring highlights (and a link's address pieces) of the same kind are one mark.
+  -- Neighbouring highlights (and a link's address and label) of the same kind are one mark.
   local opts = {}
   local last
   local function set(mark)
@@ -116,7 +116,14 @@ local function fill_buffer(buf, lines, width, reflow)
   end
   for _, mark in ipairs(marks) do
     if mark[3] > mark[2] then
-      if last and last[1] == mark[1] and last[3] == mark[2] and last.hl == mark.hl and last.url == mark.url and last.priority == mark.priority then
+      if last and last[1] == mark[1] and last[2] == mark[2] and last[3] == mark[3]
+        and (not last.hl or not mark.hl or last.hl == mark.hl)
+        and (not last.url or not mark.url or last.url == mark.url) then
+        -- The same range: its highlight and its address can be one mark.
+        last.hl = last.hl or mark.hl
+        last.url = last.url or mark.url
+        last.priority = math.max(last.priority or 0, mark.priority or 0)
+      elseif last and last[1] == mark[1] and last[3] == mark[2] and last.hl == mark.hl and last.url == mark.url and last.priority == mark.priority then
         last[3] = mark[3]
       else
         if last then
