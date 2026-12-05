@@ -131,6 +131,15 @@ test("merged cells keep their place", function()
 +--------------+]]))
 end)
 
+test("horizontal rules keep their old limits", function()
+  for _, line in ipairs({ "---", "- - -", "   ***", "_\t_\r_", "*  *\t*" }) do
+    truthy(markdown.is_rule(line), line)
+  end
+  for _, line in ipairs({ "", "--", "-*-", "    ---", "\t---", " -a-", "--- x" }) do
+    eq(false, markdown.is_rule(line), line)
+  end
+end)
+
 test("a list item with no text keeps its bullet", function()
   eq({ "•" }, render("-"))
   eq({ "•", "• next" }, render("-\n- next"))

@@ -162,7 +162,18 @@ function M.inline(src, opts)
   local toks, delims = {}, {}
   local function push(s, e, text, hl, url)
     if e >= s then
-      toks[#toks + 1] = { s = s, e = e, text = text or src:sub(s, e), hl = hl and { hl } or EMPTY_HL, url = url }
+      local text = text or src:sub(s, e)
+      local list = hl and { hl } or EMPTY_HL
+      local pool = opts.__pool
+      local tok
+      if pool and pool.n > 0 then
+        tok = pool[pool.n]
+        pool[pool.n], pool.n = nil, pool.n - 1
+        tok.s, tok.e, tok.text, tok.hl, tok.url, tok.label = s, e, text, list, url, nil
+      else
+        tok = { s = s, e = e, text = text, hl = list, url = url }
+      end
+      toks[#toks + 1] = tok
     end
   end
   -- The tokens of `src:sub(s, e)`, within a link.
@@ -421,13 +432,21 @@ local function segments(src, opts, hl)
   if not has_inline(src) then
     return { { src, hl = hl and { hl } } }
   end
+  local toks = M.inline(src, opts)
   local segs = {}
-  for _, tok in ipairs(M.inline(src, opts)) do
+  for _, tok in ipairs(toks) do
     if tok.text ~= "" then
       if hl then
         add_hl(tok, hl)
       end
       segs[#segs + 1] = { tok.text, hl = tok.hl, url = tok.url }
+    end
+  end
+  local pool = opts.__pool
+  if pool then
+    for _, tok in ipairs(toks) do
+      pool.n = pool.n + 1
+      pool[pool.n] = tok
     end
   end
   return segs
@@ -470,10 +489,13 @@ local function char_width(char)
   return w
 end
 
+-- Scratch lists for the word being assembled, used by one wrap call at a time (wrapping is
+-- never re-entered) so words don't allocate a table each.
+local word, word_like, word_w = {}, {}, {}
+
 local function wrap(segs, max, src)
   local rows, row, used = {}, { src = src }, 0
-  -- The pieces of the word being assembled, as parallel lists so plain words don't allocate.
-  local word, word_like, word_w, word_n, word_width = {}, {}, {}, 0, 0
+  local word_n, word_width = 0, 0
   local space, space_at, longest = nil, nil, 0
 
   local function newline()
@@ -957,12 +979,26 @@ end
 local blocks
 
 local function is_rule(line)
-  local first = first_byte(line)
-  if first ~= 45 and first ~= 42 and first ~= 95 then
+  -- Up to three spaces, then one marker; only whitespace and that marker after it. The
+  -- same test as `line:gsub("%s", "")` being three or more markers, without the copy.
+  local i = 1
+  while i <= 3 and line:byte(i) == 32 do
+    i = i + 1
+  end
+  local marker = line:byte(i)
+  if marker ~= 45 and marker ~= 42 and marker ~= 95 then
     return false
   end
-  local bare = line:gsub("%s", "")
-  return line:match("^ ? ? ?[%-*_]") and (bare:match("^%-%-%-+$") or bare:match("^%*%*%*+$") or bare:match("^___+$")) ~= nil
+  local n = 0
+  for j = i, #line do
+    local b = line:byte(j)
+    if b == marker then
+      n = n + 1
+    elseif b ~= 32 and b ~= 9 and b ~= 10 and b ~= 11 and b ~= 12 and b ~= 13 then
+      return false
+    end
+  end
+  return n >= 3
 end
 
 M.is_rule = is_rule
@@ -1359,7 +1395,8 @@ M.list_marker = list_marker
 --- A table, `lines`, as rows of segments at most `max` wide, and how wide it is.
 function M.table_rows(lines, max)
   local indent = #lines[1]:match("^ *")
-  local rows = blocks(dedent(lines), 0, math.max(20, max - indent), { prose = 100, reflow = true, html = true })
+  local rows = blocks(dedent(lines), 0, math.max(20, max - indent),
+    { prose = 100, reflow = true, html = true, __pool = { n = 0 } })
   local widest = 0
   for _, row in ipairs(rows) do
     table.insert(row, 1, { (" "):rep(indent) })
@@ -1375,7 +1412,7 @@ end
 --- from 0; and for each line the one it comes from, and whether it starts a heading.
 function M.render(lines, opts)
   local max = math.max(20, opts.width)
-  local rows = blocks(lines, 0, max, { prose = math.min(max, 100), reflow = opts.reflow })
+  local rows = blocks(lines, 0, max, { prose = math.min(max, 100), reflow = opts.reflow, __pool = { n = 0 } })
   local out, marks, src, headings = {}, {}, {}, {}
   for r, row in ipairs(rows) do
     local text
