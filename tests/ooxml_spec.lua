@@ -12,6 +12,11 @@ test("unescape handles named and numeric entities", function()
   eq("&unknown;", ooxml.unescape("&unknown;"))
 end)
 
+test("unescape decodes each entity once", function()
+  eq("&#65;", ooxml.unescape("&amp;#65;"))
+  eq("&amp;", ooxml.unescape("&amp;amp;"))
+end)
+
 test("is_number types numbers and keeps the rest text", function()
   for _, v in ipairs({ "0", "42", "-7", "3.14", ".5", "-0.5", "1e5", "1.5E-3", "123456789012345" }) do
     eq(true, ooxml.is_number(v), v)
@@ -37,6 +42,18 @@ test("docx keeps table rows apart after an empty self-closing cell", function()
     "<w:p><w:r><w:t>after</w:t><w:br/><w:t>line</w:t></w:r></w:p>",
   })))
   eq("| x |  |\n\nafter\nline\n", text)
+end)
+
+test("docx reads entities, tabs, breaks, tables and blank paragraphs", function()
+  skip_unless("zip", "unzip")
+  local text = ooxml.docx(docx(table.concat({
+    "<w:p><w:r><w:t>a &amp; b &lt; c</w:t></w:r></w:p>",
+    "<w:p/>",
+    "<w:p><w:r><w:t>tab</w:t><w:tab/><w:t>here</w:t><w:br/><w:t>next</w:t></w:r></w:p>",
+    "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>y</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+    "<w:p><w:r><w:t>after</w:t></w:r></w:p>",
+  })))
+  eq("a & b < c\n\ntab\there\nnext\n\n| x | y |\n\nafter\n", text)
 end)
 
 test("pptx reads one line break for <a:br></a:br>", function()

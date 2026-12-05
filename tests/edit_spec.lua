@@ -20,6 +20,24 @@ test("csv_to_sheets reads quoted fields across lines and escaped quotes", functi
   eq({ { "a", 'multi\nline "q"', "b" }, { "c" } }, sheets[1].rows)
 end)
 
+test("csv fields with commas, quotes, newlines and empty values round-trip", function()
+  local rows = {
+    { "a,b", 'say "hi"', "" },
+    { "multi\nline", "", "end" },
+  }
+  local lines = { "### Sheet: S" }
+  for _, row in ipairs(rows) do
+    local fields = {}
+    for c, v in ipairs(row) do
+      fields[c] = edit.csv_field(v)
+    end
+    vim.list_extend(lines, vim.split(table.concat(fields, ","), "\n", { plain = true }))
+  end
+  local sheets = edit.csv_to_sheets(lines)
+  eq(rows[1], sheets[1].rows[1])
+  eq(rows[2], sheets[1].rows[2])
+end)
+
 test("csv_to_sheets splits sheets and cleans up their names", function()
   local sheets = edit.csv_to_sheets({
     "### Sheet: a/b",
