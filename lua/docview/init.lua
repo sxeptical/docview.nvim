@@ -112,13 +112,19 @@ for _, name in ipairs({
 end
 
 -- `docview.converters` stays available (health checks and setups use it), but is only
--- built when first asked for.
+-- built when first asked for. Reads and whole-table writes go to the viewer's table, so
+-- both `converters.ext = ...` and `converters = { ... }` affect conversion.
 setmetatable(M, {
-  __index = function(t, key)
+  __index = function(_, key)
     if key == "converters" then
-      local converters = load().converters
-      rawset(t, key, converters)
-      return converters
+      return load().converters
+    end
+  end,
+  __newindex = function(t, key, value)
+    if key == "converters" then
+      load().converters = value
+    else
+      rawset(t, key, value)
     end
   end,
 })

@@ -86,6 +86,31 @@ test("renders documents whose extension is in mixed case", function()
   end
 end)
 
+test("replacing the whole converters table affects conversion", function()
+  local old = docview.converters
+  local ok, err = pcall(function()
+    docview.converters = {
+      tst = {
+        { name = "whole", ft = "text", available = function() return true end, run = function() return "whole table" end },
+      },
+    }
+    local text, conv = docview.convert("/x/a.tst", "tst")
+    eq("whole table", text)
+    eq("whole", conv.name)
+    -- Assigning one extension still works too.
+    docview.converters.tst = {
+      { name = "field", ft = "text", available = function() return true end, run = function() return "field" end },
+    }
+    text, conv = docview.convert("/x/a.tst", "tst")
+    eq("field", text)
+    eq("field", conv.name)
+  end)
+  docview.converters = old
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 test("a converter killed by a signal is a failure, not partial text", function()
   local old = docview.converters.tst
   local killed = {
