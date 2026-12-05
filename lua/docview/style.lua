@@ -102,42 +102,54 @@ local texts = {}
 ---@type table<number, docview.Edit>
 local edits = {}
 
+-- Buffers whose namespace may hold marks, so an empty one doesn't need clearing.
+local has_marks = {}
+
 -- Puts the Markdown `lines`, laid out `width` columns wide, in `buf`.
 local function fill_buffer(buf, lines, width, reflow)
   local out, marks, src, headings = markdown.render(lines, { width = width, reflow = reflow })
   vim.bo[buf].modifiable = true
-  vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
+  if has_marks[buf] then
+    vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
+  end
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, out)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
-  -- Neighbouring highlights (and a link's address and label) of the same kind are one mark.
+  -- Neighbouring highlights (and a link's address and label) of the same kind are one mark;
+  -- of several highlights of the same range only the highest priority is seen.
   local opts = {}
-  local last
-  local function set(mark)
-    opts.end_col, opts.hl_group, opts.url, opts.priority = mark[3], mark.hl, mark.url, mark.priority
-    vim.api.nvim_buf_set_extmark(buf, M.ns, mark[1], mark[2], opts)
+  local row, col, last, hl, url, priority, any
+  local function emit()
+    opts.end_col, opts.hl_group, opts.url, opts.priority = last, hl, url, priority
+    set_extmark(buf, M.ns, row, col, opts)
+    any = true
   end
   for _, mark in ipairs(marks) do
     if mark[3] > mark[2] then
-      if last and last[1] == mark[1] and last[2] == mark[2] and last[3] == mark[3]
-        and (not last.hl or not mark.hl or last.hl == mark.hl)
-        and (not last.url or not mark.url or last.url == mark.url) then
-        -- The same range: its highlight and its address can be one mark.
-        last.hl = last.hl or mark.hl
-        last.url = last.url or mark.url
-        last.priority = math.max(last.priority or 0, mark.priority or 0)
-      elseif last and last[1] == mark[1] and last[3] == mark[2] and last.hl == mark.hl and last.url == mark.url and last.priority == mark.priority then
-        last[3] = mark[3]
-      else
-        if last then
-          set(last)
+      if row == mark[1] and col == mark[2] and last == mark[3] then
+        if mark.hl and hl and (mark.priority or 0) >= (priority or 0) then
+          hl, priority = mark.hl, mark.priority
+        elseif not hl then
+          hl = mark.hl
+          priority = math.max(priority or 0, mark.priority or 0)
         end
-        last = { mark[1], mark[2], mark[3], hl = mark.hl, url = mark.url, priority = mark.priority }
+        url = url or mark.url
+      elseif row == mark[1] and last == mark[2] and hl == mark.hl and url == mark.url and priority == mark.priority then
+        last = mark[3]
+      else
+        if row then
+          emit()
+        end
+        row, col, last = mark[1], mark[2], mark[3]
+        hl, url, priority = mark.hl, mark.url, mark.priority
       end
     end
   end
-  if last then
-    set(last)
+  if row then
+    emit()
+  end
+  if any then
+    has_marks[buf] = true
   end
   return src, headings
 end
@@ -386,6 +398,7 @@ function M.decorate(buf)
     return
   end
   vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
+  has_marks[buf] = false
   for _, win in ipairs(vim.fn.win_findbuf(buf)) do
     if vim.wo[win].diff then
       -- A comparison has to show every change, also to what would be hidden.
@@ -878,6 +891,7 @@ function M.decorate(buf)
     lnum = lnum + 1
     ::continue::
   end
+  has_marks[buf] = true
 end
 
 --- Whether `buf` is styled while it can be edited.
@@ -1008,13 +1022,14 @@ function M.stop(buf)
   texts[buf], edits[buf] = nil, nil
   vim.api.nvim_clear_autocmds({ group = group, buffer = buf })
   vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
+  has_marks[buf] = false
   winopts.release(buf)
 end
 
 vim.api.nvim_create_autocmd("BufWipeout", {
   group = group,
   callback = function(ev)
-    texts[ev.buf], edits[ev.buf] = nil, nil
+    texts[ev.buf], edits[ev.buf], has_marks[ev.buf] = nil, nil, nil
   end,
 })
 
