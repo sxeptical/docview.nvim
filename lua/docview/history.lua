@@ -249,7 +249,13 @@ function M.restore(path, version, opts)
   if not saved then
     return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
   end
-  local tmp = ("%s/.%s.docview-restore-%d"):format(vim.fn.fnamemodify(path, ":h"), name, vim.uv.os_getpid())
+  -- A short temporary name: the document's own name plus a suffix can be too long for the
+  -- filesystem (a name near the 255-byte limit could never be restored).
+  local tmp = ("%s/.docview-restore-%d-%s"):format(
+    vim.fn.fnamemodify(path, ":h"),
+    vim.uv.os_getpid(),
+    vim.fn.sha256(path):sub(1, 12)
+  )
   local ok, cerr = vim.uv.fs_copyfile(version.file, tmp)
   local renamed, rerr = ok and vim.uv.fs_rename(tmp, path)
   if not renamed then
