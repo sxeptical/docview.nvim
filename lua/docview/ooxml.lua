@@ -54,7 +54,11 @@ function M.unescape(s)
         local x, v = body:match("^#([xX]?)(%w+)$")
         if x then
           local num = tonumber(v, x ~= "" and 16 or 10)
-          decoded = num and vim.fn.nr2char(num) or ""
+          -- XML has no NUL, surrogates or code points past U+10FFFF. Keeping such a
+          -- reference as text is least surprising, and tonumber may return a float here.
+          if num and num >= 1 and num <= 0x10FFFF and not (num >= 0xD800 and num <= 0xDFFF) then
+            decoded = vim.fn.nr2char(num)
+          end
         end
       else
         decoded = named[body]

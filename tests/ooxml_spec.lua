@@ -17,6 +17,19 @@ test("unescape decodes each entity once", function()
   eq("&amp;", ooxml.unescape("&amp;amp;"))
 end)
 
+test("unescape keeps invalid character references as text", function()
+  -- Out of range, a surrogate and zero are not characters XML can hold; leave the
+  -- reference as plain text instead of dropping it or throwing.
+  eq("&#999999999999999999999;", ooxml.unescape("&#999999999999999999999;"))
+  eq("&#0;", ooxml.unescape("&#0;"))
+  eq("&#xD800;", ooxml.unescape("&#xD800;"))
+  eq("&#xDFFF;", ooxml.unescape("&#xDFFF;"))
+  eq("&#x110000;", ooxml.unescape("&#x110000;"))
+  eq("&#xZZ;", ooxml.unescape("&#xZZ;"))
+  -- Valid references still decode.
+  eq("A😀", ooxml.unescape("&#65;&#x1F600;"))
+end)
+
 test("is_number types numbers and keeps the rest text", function()
   for _, v in ipairs({ "0", "42", "-7", "3.14", ".5", "-0.5", "1e5", "1.5E-3", "123456789012345" }) do
     eq(true, ooxml.is_number(v), v)
