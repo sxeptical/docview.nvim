@@ -115,8 +115,7 @@ local function fill_buffer(buf, lines, width, reflow)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, out)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
-  -- Neighbouring highlights (and a link's address and label) of the same kind are one mark;
-  -- of several highlights of the same range only the highest priority is seen.
+  -- Neighbouring highlights (and a link's address and label) of the same kind are one mark.
   local opts = {}
   local row, col, last, hl, url, priority, any
   local function emit()
@@ -126,13 +125,13 @@ local function fill_buffer(buf, lines, width, reflow)
   end
   for _, mark in ipairs(marks) do
     if mark[3] > mark[2] then
-      if row == mark[1] and col == mark[2] and last == mark[3] then
-        if mark.hl and hl and (mark.priority or 0) >= (priority or 0) then
-          hl, priority = mark.hl, mark.priority
-        elseif not hl then
-          hl = mark.hl
-          priority = math.max(priority or 0, mark.priority or 0)
-        end
+      if row == mark[1] and col == mark[2] and last == mark[3]
+        and (not hl or not mark.hl or hl == mark.hl)
+        and (not url or not mark.url or url == mark.url) then
+        -- The same range and kind: its highlight and its address can be one mark. Marks of
+        -- different groups stay separate: Neovim combines their attributes.
+        hl = hl or mark.hl
+        priority = math.max(priority or 0, mark.priority or 0)
         url = url or mark.url
       elseif row == mark[1] and last == mark[2] and hl == mark.hl and url == mark.url and priority == mark.priority then
         last = mark[3]
