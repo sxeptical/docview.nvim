@@ -206,7 +206,7 @@ function M.register()
   local patterns = {}
   -- What opens documents. Extensions are often typed in mixed case (Report.Pdf), which
   -- the two literal patterns would miss on systems where file name matching is case-sensitive.
-  local file_patterns = {}
+  local alternatives = {}
   for _, ext in ipairs(M.config.extensions) do
     local lower = ext:lower()
     patterns[#patterns + 1] = "*." .. lower
@@ -217,11 +217,14 @@ function M.register()
       local upper = char:upper()
       any[i] = char ~= upper and ("[" .. char .. upper .. "]") or char
     end
-    file_patterns[#file_patterns + 1] = "*." .. table.concat(any)
+    alternatives[#alternatives + 1] = table.concat(any)
   end
   if #patterns == 0 then
     return
   end
+  -- One pattern for all of them: every extra pattern costs about as much at startup.
+  local file_pattern = #alternatives == 1 and ("*." .. alternatives[1])
+    or ("*.{" .. table.concat(alternatives, ",") .. "}")
   claim(patterns)
   vim.api.nvim_create_autocmd("SourcePost", {
     group = group,
@@ -233,7 +236,7 @@ function M.register()
   })
   vim.api.nvim_create_autocmd("BufReadCmd", {
     group = group,
-    pattern = file_patterns,
+    pattern = file_pattern,
     desc = "docview: render documents",
     callback = function(ev)
       claim(patterns)
