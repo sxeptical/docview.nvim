@@ -40,3 +40,62 @@ test("hooks the picker previewer when snacks is loaded after docview", function(
     error(err, 0)
   end
 end)
+
+test("a same-size, same-mtime rewrite is previewed with its new text", function()
+  local dir = tempdir()
+  local file = dir .. "/doc.docx"
+  local function write(text)
+    local fd = assert(io.open(file, "wb"))
+    fd:write(text)
+    fd:close()
+  end
+  local when = 1700000000
+  write("AAAA\n")
+  vim.uv.fs_utime(file, when, when)
+
+  local old_snacks, old_convert, old_picker = package.loaded["snacks"], docview.convert_async, docview.config.picker
+  package.loaded["snacks"] = {
+    picker = { util = { path = function() return file end } },
+    image = { supports = function() return false end, config = { enabled = false } },
+  }
+  docview.config.picker = { enabled = true, pages = false }
+  docview.convert_async = function(path, _, cb)
+    local fd = assert(io.open(path, "rb"))
+    local text = fd:read("*a")
+    fd:close()
+    cb(text, { name = "stub", ft = "text" })
+  end
+  local shown
+  local ctx = { item = { preview_title = "doc" } }
+  ctx.preview = {
+    item = ctx.item,
+    win = { valid = function() return true end, win = vim.api.nvim_get_current_win() },
+    reset = function() end,
+    set_title = function() end,
+    set_lines = function(_, lines)
+      shown = lines
+    end,
+    highlight = function() end,
+  }
+  local preview = require("docview.preview")
+  local before = vim.uv.fs_stat(file)
+  local ok, err = pcall(function()
+    eq(true, preview.file(ctx))
+    eq({ "AAAA" }, shown)
+    -- Same size and (put back) mtime; only ctime and the inode version differ.
+    write("BBBB\n")
+    vim.uv.fs_utime(file, when, when)
+    local after = vim.uv.fs_stat(file)
+    eq(before.size, after.size)
+    eq(before.mtime.sec, after.mtime.sec)
+    eq(before.mtime.nsec, after.mtime.nsec)
+    preview.file(ctx)
+    eq({ "BBBB" }, shown)
+  end)
+  docview.convert_async, docview.config.picker = old_convert, old_picker
+  package.loaded["snacks"] = old_snacks
+  if not ok then
+    error(err, 0)
+  end
+end)
+
