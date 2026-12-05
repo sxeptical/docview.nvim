@@ -291,8 +291,14 @@ local function fill_cache(docs, stale)
       write_file(file, payload .. i)
     end
     local st = assert(uv.fs_stat(file), "missing " .. file)
-    local key = table.concat({ file, st.size, st.mtime.sec, st.mtime.nsec }, ":")
-    local dir = ("%s/%s-%s"):format(cache, vim.fn.sha256(file):sub(1, 12), vim.fn.sha256(key):sub(1, 12))
+    -- Name the folder the way the code under test does (the key gained ctime and inode
+    -- after 7987b33), so every document counts as current on both sides.
+    local cache_mod = require("docview.cache")
+    local name = cache_mod.version_name and cache_mod.version_name(file, st)
+      or vim.fn.sha256(file):sub(1, 12) .. "-" .. vim.fn.sha256(
+        table.concat({ file, st.size, st.mtime.sec, st.mtime.nsec }, ":")
+      ):sub(1, 12)
+    local dir = cache .. "/" .. name
     vim.fn.mkdir(dir, "p")
     write_file(dir .. "/source", file)
     write_file(dir .. "/document.pdf", ("%PDF-1.4\n"):rep(64))
