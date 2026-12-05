@@ -8,8 +8,38 @@ local M = {}
 
 local BORDER = "DocviewBorder"
 
--- Bytes at which M.inline has something to do; a string without them is plain text.
-local INLINE = "[\\`*_~%[!<&\n$]"
+-- Bytes at which M.inline has something to do; a string without them is plain text. The
+-- mask is much faster to test in a byte loop than a Lua pattern is to search with.
+local SPECIAL = {}
+for i = 1, 256 do
+  SPECIAL[i] = "\0"
+end
+for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36 }) do
+  SPECIAL[b + 1] = "\1"
+end
+SPECIAL = table.concat(SPECIAL)
+
+local function has_inline(s)
+  for i = 1, #s do
+    if string.byte(SPECIAL, s:byte(i) + 1) == 1 then
+      return true
+    end
+  end
+  return false
+end
+
+-- The first byte that isn't a space or tab, or nil for an empty line. Cheap guards use
+-- this instead of running a Lua pattern on every line of a document.
+local function first_byte(line)
+  local i, n = 1, #line
+  while i <= n do
+    local b = line:byte(i)
+    if b ~= 32 and b ~= 9 then
+      return b
+    end
+    i = i + 1
+  end
+end
 
 -- Most tokens have no highlight of their own, and tokens are made by the thousand: share
 -- one empty list, and copy it before adding a highlight.
@@ -141,7 +171,7 @@ function M.inline(src, opts)
       return
     end
     local text = src:sub(s, e)
-    if not text:find(INLINE) then
+    if not has_inline(text) then
       toks[#toks + 1] = { s = s, e = e, text = text, hl = hl and { hl } or EMPTY_HL, url = url }
       return
     end
@@ -209,9 +239,7 @@ function M.inline(src, opts)
     -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
     local at = pos
     while at <= nsrc do
-      local b = src:byte(at)
-      if b == 92 or b == 96 or b == 42 or b == 95 or b == 126 or b == 91 or b == 33 or b == 60 or b == 38
-        or b == 10 or b == 36 then
+      if string.byte(SPECIAL, src:byte(at) + 1) == 1 then
         break
       end
       at = at + 1
@@ -390,7 +418,7 @@ local function segments(src, opts, hl)
   if src == "" then
     return {}
   end
-  if not src:find(INLINE) then
+  if not has_inline(src) then
     return { { src, hl = hl and { hl } } }
   end
   local segs = {}
@@ -681,6 +709,9 @@ end
 
 --- The last line of the grid table starting at `first`, or nil.
 function M.grid_table(lines, first)
+  if first_byte(lines[first]) ~= 43 then
+    return
+  end
   local rule = "^%s*%+[%-=:+]*[%-=][%-=:+]*%+%s*$"
   if not lines[first]:match(rule) then
     return
@@ -926,6 +957,10 @@ end
 local blocks
 
 local function is_rule(line)
+  local first = first_byte(line)
+  if first ~= 45 and first ~= 42 and first ~= 95 then
+    return false
+  end
   local bare = line:gsub("%s", "")
   return line:match("^ ? ? ?[%-*_]") and (bare:match("^%-%-%-+$") or bare:match("^%*%*%*+$") or bare:match("^___+$")) ~= nil
 end
@@ -935,6 +970,11 @@ M.is_rule = is_rule
 -- The marker of a list item or footnote: its indentation, the marker, and where its text
 -- starts.
 local function list_marker(line)
+  local first = first_byte(line)
+  if not first or not (first == 45 or first == 42 or first == 43 or first == 40
+    or (first >= 48 and first <= 57) or (first >= 65 and first <= 90) or (first >= 97 and first <= 122)) then
+    return
+  end
   local indent, marker, gap = line:match("^( ? ? ?)([%-*+])(%s+)%S")
   if not marker then
     indent, marker, gap = line:match("^( ? ? ?)(%(?%w+[.)])(%s+)%S")
@@ -952,8 +992,11 @@ local function list_marker(line)
 end
 
 local function fence_of(line)
-  local ticks = line:match("^%s*(```+)[^`]*$") or line:match("^%s*(~~~+)")
-  return ticks
+  local first = first_byte(line)
+  if first ~= 96 and first ~= 126 then
+    return
+  end
+  return line:match("^%s*(```+)[^`]*$") or line:match("^%s*(~~~+)")
 end
 M.fence_of = fence_of
 
@@ -1100,7 +1143,17 @@ function blocks(lines, base, max, opts, depth)
     longest = math.max(longest, unbreakable or 0)
   end
   local function blank(line)
-    return line == nil or line:match("^%s*$") ~= nil
+    if line == nil then
+      return true
+    end
+    local b = line:byte(1)
+    if b == nil then
+      return true
+    end
+    if b ~= 32 and b ~= 9 and b ~= 11 and b ~= 12 and b ~= 13 then
+      return false
+    end
+    return line:match("^%s*$") ~= nil
   end
   -- The lines of an item whose text starts `indent` columns in, from line `i`.
   local function item(first, indent)
@@ -1130,15 +1183,22 @@ function blocks(lines, base, max, opts, depth)
   while i <= #lines do
     local line = lines[i]
     local src = base + i
+    local first = first_byte(line)
     local fence = fence_of(line)
-    local hashes, title = line:match("^ ? ? ?(#+)%s+(.-)%s*$")
+    local hashes, title
+    if first == 35 then
+      hashes, title = line:match("^ ? ? ?(#+)%s+(.-)%s*$")
+    end
     local grid_end = M.grid_table(lines, i)
     local pipe_end, header = nil, nil
     if not grid_end then
       pipe_end, header = M.pipe_table(lines, i)
     end
     local marker, indent = list_marker(line)
-    local note, note_text = line:match("^%[%^([^%]%s]+)%]:%s*(.*)$")
+    local note, note_text
+    if line:byte(1) == 91 and line:byte(2) == 94 then
+      note, note_text = line:match("^%[%^([^%]%s]+)%]:%s*(.*)$")
+    end
 
     if blank(line) then
       if #out > 0 and #out[#out] > 0 then
@@ -1167,7 +1227,7 @@ function blocks(lines, base, max, opts, depth)
     elseif pipe_end then
       put(pipe_rows(vim.list_slice(lines, i, pipe_end), header, src - 1, max, opts))
       i = pipe_end + 1
-    elseif line:match("^ ? ? ?>") then
+    elseif first == 62 and line:match("^ ? ? ?>") then
       local sub = {}
       while lines[i] and lines[i]:match("^ ? ? ?>") do
         sub[#sub + 1] = lines[i]:gsub("^ *> ?", "")
@@ -1207,8 +1267,11 @@ function blocks(lines, base, max, opts, depth)
           i = i + 1
           break
         end
-        if fence_of(l) or l:match("^ ? ? ?#+%s") or l:match("^ ? ? ?>") or is_rule(l) or l:find(" │ ", 1, true)
-          or M.grid_table(lines, i) or M.pipe_table(lines, i) or l:match("^ ? ? ?[%-*+] %S")
+        local lfirst = first_byte(l)
+        if fence_of(l) or (lfirst == 35 and l:match("^ ? ? ?#+%s")) or (lfirst == 62 and l:match("^ ? ? ?>"))
+          or is_rule(l) or l:find(" │ ", 1, true)
+          or M.grid_table(lines, i) or M.pipe_table(lines, i)
+          or (lfirst and (lfirst == 45 or lfirst == 42 or lfirst == 43) and l:match("^ ? ? ?[%-*+] %S"))
           or (not opts.reflow and list_marker(l)) then
           break
         end
