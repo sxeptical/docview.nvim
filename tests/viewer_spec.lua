@@ -168,6 +168,25 @@ test("a converter that runs too long is reported as timed out", function()
   end
 end)
 
+test("text_lines trims pages without changing their text", function()
+  local page1 = "\239\187\191\r\n\r\n  first line with trailing spaces   \r\n\tsecond line\r\n"
+  local page2 = "\r\n\r\n"
+  local page3 = "\r\nthird page\r\n"
+  local text = page1 .. "\f" .. page2 .. "\f" .. page3 .. "\f"
+  eq({
+    "── Page 1 of 3 ──",
+    "  first line with trailing spaces   ",
+    "\tsecond line",
+    "",
+    "── Page 2 of 3 ──",
+    "",
+    "",
+    "── Page 3 of 3 ──",
+    "third page",
+  }, docview.text_lines("/x/a.pdf", "pdf", text, { ft = "text" }))
+  eq({ "Hello", "World" }, docview.text_lines("/x/a.docx", "docx", "\239\187\191Hello\r\nWorld\r\n\r\n", { ft = "text" }))
+end)
+
 test("text_lines turns a failure into advice", function()
   local lines, ft = docview.text_lines("/x/doc.pptx", "pptx", nil, { "built-in: failed" })
   eq("text", ft)

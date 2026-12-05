@@ -256,8 +256,23 @@ local function paginate(text)
   end
   local out = {}
   for i, page in ipairs(pages) do
+    -- The same as page:gsub("^\n+", ""):gsub("%s+$", ""), without scanning it twice.
+    local first = page:find("[^\n]")
+    if not first then
+      page = ""
+    else
+      local last = #page
+      while last >= first do
+        local byte = page:byte(last)
+        if byte ~= 32 and byte ~= 9 and byte ~= 10 and byte ~= 11 and byte ~= 12 and byte ~= 13 then
+          break
+        end
+        last = last - 1
+      end
+      page = page:sub(first, last)
+    end
     out[#out + 1] = ("── Page %d of %d ──"):format(i, #pages)
-    out[#out + 1] = (page:gsub("^\n+", ""):gsub("%s+$", ""))
+    out[#out + 1] = page
     out[#out + 1] = ""
   end
   return table.concat(out, "\n")
@@ -376,7 +391,11 @@ end
 function M.text_lines(path, ext, text, conv)
   if text then
     -- Drop a UTF-8 byte-order mark (LibreOffice writes one) and Windows line endings.
-    text = text:gsub("^\239\187\191", ""):gsub("\r\n?", "\n")
+    text = text:gsub("^\239\187\191", "")
+    -- Most text has no carriage returns; gsub would still scan all of it.
+    if text:find("\r", 1, true) then
+      text = text:gsub("\r\n?", "\n")
+    end
     if ext == "pdf" then
       text = paginate(text)
     end
@@ -711,7 +730,11 @@ end
 
 function M.register()
   vim.api.nvim_clear_autocmds({ group = group })
-  require("docview.preview").hook()
+  -- The picker hook needs the preview module's code; install it at the next event-loop
+  -- tick, once startup is over, rather than while the plugin is loading.
+  vim.schedule(function()
+    require("docview.preview").hook()
+  end)
   vim.api.nvim_create_autocmd("FileType", {
     group = group,
     desc = "docview: style Markdown files",
