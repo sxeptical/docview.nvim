@@ -107,15 +107,27 @@ local function fill_buffer(buf, lines, width, reflow)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, out)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
+  -- Neighbouring highlights (and a link's address pieces) of the same kind are one mark.
+  local opts = {}
+  local last
+  local function set(mark)
+    opts.end_col, opts.hl_group, opts.url, opts.priority = mark[3], mark.hl, mark.url, mark.priority
+    vim.api.nvim_buf_set_extmark(buf, M.ns, mark[1], mark[2], opts)
+  end
   for _, mark in ipairs(marks) do
     if mark[3] > mark[2] then
-      vim.api.nvim_buf_set_extmark(buf, M.ns, mark[1], mark[2], {
-        end_col = mark[3],
-        hl_group = mark.hl,
-        url = mark.url,
-        priority = mark.priority,
-      })
+      if last and last[1] == mark[1] and last[3] == mark[2] and last.hl == mark.hl and last.url == mark.url and last.priority == mark.priority then
+        last[3] = mark[3]
+      else
+        if last then
+          set(last)
+        end
+        last = { mark[1], mark[2], mark[3], hl = mark.hl, url = mark.url, priority = mark.priority }
+      end
     end
+  end
+  if last then
+    set(last)
   end
   return src, headings
 end
@@ -261,20 +273,30 @@ local function tokens(text, treesitter)
   return token_cache[key]
 end
 
+-- The characters of a string, as UTF-8 pieces (one byte for ASCII).
+local function chars_of(s)
+  local out, i = {}, 1
+  while i <= #s do
+    local b = s:byte(i)
+    local len = b < 0x80 and 1 or b < 0xE0 and 2 or b < 0xF0 and 3 or 4
+    out[#out + 1] = s:sub(i, i + len - 1)
+    i = i + len
+  end
+  return out
+end
+
 -- The characters of a cell with its markup gone, aligned and as wide as it was.
 local function cell_chars(toks, text, align)
-  local chars, out = {}, {}
+  local chars, hls = {}, {}
   for _, tok in ipairs(toks) do
-    for _, char in ipairs(vim.fn.split(tok.text, "\\zs")) do
-      chars[#chars + 1] = { char, tok.hl[1] or "Normal" }
+    local hl = tok.hl[1] or "Normal"
+    for _, char in ipairs(chars_of(tok.text)) do
+      chars[#chars + 1], hls[#hls + 1] = char, hl
     end
   end
   local gap = vim.fn.strchars(text) - #chars
   local before = align == "right" and gap or align == "center" and math.floor(gap / 2) or 0
-  for i = 1, gap + #chars do
-    out[i] = chars[i - before] or { " ", "Normal" }
-  end
-  return out
+  return chars, hls, gap + #chars, before
 end
 
 -- Tables as virtual lines, as `{ lines, width }`.
@@ -354,14 +376,26 @@ function M.decorate(buf)
     end
     vim.api.nvim_buf_set_extmark(buf, M.ns, lnum - 1, col, opts)
   end
+  local fill_opts = { virt_text = { { "", BORDER } }, virt_text_pos = "inline" }
   local function fill(lnum, col, n, char)
     if n > 0 then
-      mark(lnum, col, { virt_text = { { char:rep(n), BORDER } }, virt_text_pos = "inline" })
+      fill_opts.virt_text[1][1] = char:rep(n)
+      mark(lnum, col, fill_opts)
     end
   end
+  local conceal_opts = { priority = 200 }
   -- Shows bytes first–last of a line as `char`, or not at all.
   local function conceal(lnum, first, last, char, hl)
-    mark(lnum, first - 1, { end_col = last, conceal = char or "", hl_group = char and hl or nil, priority = 200 })
+    conceal_opts.end_col, conceal_opts.conceal, conceal_opts.hl_group = last, char or "", char and hl or nil
+    mark(lnum, first - 1, conceal_opts)
+  end
+  -- Colours bytes first–last without hiding them (a whole run of one highlight).
+  local hl_opts = { priority = 200 }
+  local function color(lnum, first, last, hl)
+    if lnum ~= edit.match then
+      hl_opts.end_col, hl_opts.hl_group = last, hl
+      mark(lnum, first - 1, hl_opts)
+    end
   end
   local function inline(lnum, line, first, last)
     local from -- start of a stretch of hidden bytes
@@ -374,7 +408,7 @@ function M.decorate(buf)
         conceal(lnum, from, tok.text ~= "" and s - 1 or e)
         from = nil
       end
-      if tok.text ~= "" and tok.text ~= line:sub(s, e) then
+      if tok.text ~= "" and not (s + #tok.text - 1 == e and line:find(tok.text, s, true) == s) then
         conceal(lnum, s, e, tok.text)
       end
       if tok.label then
@@ -394,7 +428,16 @@ function M.decorate(buf)
     if not toks then
       return
     end
-    if markdown.width(text) ~= vim.fn.strchars(text) then
+    local ascii = not text:find("[\128-\255]")
+    if ascii then
+      for _, tok in ipairs(toks) do
+        if tok.text:find("[\128-\255]") then
+          ascii = false
+          break
+        end
+      end
+    end
+    if not ascii and markdown.width(text) ~= vim.fn.strchars(text) then
       -- Wide characters can't stand in for narrow ones.
       inline(lnum, line, cell[1], cell[2])
       local shown = 0
@@ -404,10 +447,65 @@ function M.decorate(buf)
       fill(lnum, cell[2], markdown.width(text) - shown, " ")
       return
     end
-    local pos, raw = cell[1], vim.fn.split(text, "\\zs")
-    for i, char in ipairs(cell_chars(toks, text, align)) do
-      if char[1] ~= raw[i] or char[2] ~= "Normal" then
-        conceal(lnum, pos, pos + #raw[i] - 1, char[1], char[2])
+    local pos = cell[1]
+    if ascii then
+      -- The common case, without a table of characters: the visible text is one string and
+      -- the highlight of each token covers a range of it.
+      local shown, spans, n = {}, {}, 0
+      for _, tok in ipairs(toks) do
+        local t = tok.text
+        if #t > 0 then
+          shown[#shown + 1] = t
+          spans[#spans + 1] = { n + 1, n + #t, tok.hl[1] or "Normal" }
+          n = n + #t
+        end
+      end
+      local visible = table.concat(shown)
+      local gap = #text - n
+      local before = align == "right" and gap or align == "center" and math.floor(gap / 2) or 0
+      local sp, from, hl = 1, nil, nil
+      local function flush()
+        if from then
+          color(lnum, from, pos - 1, hl)
+          from = nil
+        end
+      end
+      for i = 1, #text do
+        local at = i - before
+        local byte = text:byte(i)
+        local target = at >= 1 and at <= n and visible:byte(at) or 32
+        local kind = "Normal"
+        if at >= 1 and at <= n then
+          while sp <= #spans and at > spans[sp][2] do
+            sp = sp + 1
+          end
+          if spans[sp] then
+            kind = spans[sp][3]
+          end
+        end
+        if target == byte and kind ~= "Normal" then
+          if not from or hl ~= kind then
+            flush()
+            from, hl = pos, kind
+          end
+        else
+          flush()
+          if target ~= byte or kind ~= "Normal" then
+            conceal(lnum, pos, pos, string.char(target), kind)
+          end
+        end
+        pos = pos + 1
+      end
+      flush()
+      return
+    end
+    local raw = chars_of(text)
+    local chars, hls, _, before = cell_chars(toks, text, align)
+    for i = 1, #raw do
+      local char = chars[i - before] or " "
+      local kind = hls[i - before] or "Normal"
+      if char ~= raw[i] or kind ~= "Normal" then
+        conceal(lnum, pos, pos + #raw[i] - 1, char, kind)
       end
       pos = pos + #raw[i]
     end
@@ -437,32 +535,50 @@ function M.decorate(buf)
     end
   end
 
-  -- How wide the columns of a pipe table are in the source, and all of it.
+  -- How wide the columns of a pipe table are in the source, and all of it. The cells are
+  -- kept for drawing, which then doesn't have to find them again.
   local function pipe_widths(first, last)
-    local widths, total = {}, 1
+    local widths, total, cells = {}, 1, {}
     for lnum = first, last do
-      for c, cell in ipairs(markdown.pipe_cells(lines[lnum])) do
-        widths[c] = math.max(widths[c] or 0, markdown.width(lines[lnum]:sub(cell[1], cell[2])))
+      local line = lines[lnum]
+      cells[lnum] = markdown.pipe_cells(line)
+      for c, cell in ipairs(cells[lnum]) do
+        widths[c] = math.max(widths[c] or 0, markdown.width(line:sub(cell[1], cell[2])))
       end
     end
     for _, w in ipairs(widths) do
       total = total + w + 1
     end
-    return widths, total
+    return widths, total, cells
   end
 
-  local function draw_pipes(first, last, widths, total)
+  -- The pipes between `cells`, as M.pipes() would find them, from the cells' bounds.
+  local function delimiters(line, cells)
+    local out = {}
+    local function add(pos)
+      if pos >= 1 and pos <= #line and line:sub(pos, pos) == "|" and out[#out] ~= pos then
+        out[#out + 1] = pos
+      end
+    end
+    for _, cell in ipairs(cells) do
+      add(cell[1] - 1)
+      add(cell[2] + 1)
+    end
+    return out
+  end
+
+  local function draw_pipes(first, last, widths, total, cells)
     local aligns = markdown.pipe_aligns(lines[first + 1])
     -- Lines that wrap can't line up.
     local fits = total <= avail and lines[first]:match("^|") ~= nil
     for lnum = first, last do
       local line, separator = lines[lnum], lnum == first + 1
-      local pipes = markdown.pipes(line)
+      local pipes = delimiters(line, cells[lnum])
       for i, pos in ipairs(pipes) do
         local char = not separator and "│" or i == 1 and "├" or i == #pipes and "┤" or "┼"
         conceal(lnum, pos, pos, char, BORDER)
       end
-      for c, cell in ipairs(markdown.pipe_cells(line)) do
+      for c, cell in ipairs(cells[lnum]) do
         if separator then
           for pos = cell[1], cell[2] do
             conceal(lnum, pos, pos, "─", BORDER)
@@ -643,12 +759,12 @@ function M.decorate(buf)
         end
         lnum = grid_end
       elseif pipe_end and header then
-        local widths, total = pipe_widths(lnum, pipe_end)
+        local widths, total, cells = pipe_widths(lnum, pipe_end)
         if not replace_table(lnum, pipe_end, total) then
-          draw_pipes(lnum, pipe_end, widths, total)
+          draw_pipes(lnum, pipe_end, widths, total, cells)
         end
         lnum = pipe_end
-      elseif markdown.is_rule(line) then
+      elseif line:match("^ ? ? ?[%-*_]") and markdown.is_rule(line) then
         for pos = 1, #line do
           conceal(lnum, pos, pos, "─", BORDER)
         end
