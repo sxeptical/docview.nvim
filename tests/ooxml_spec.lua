@@ -56,6 +56,28 @@ test("docx reads entities, tabs, breaks, tables and blank paragraphs", function(
   eq("a & b < c\n\ntab\there\nnext\n\n| x | y |\n\nafter\n", text)
 end)
 
+test("docx reads CDATA verbatim without decoding entities in it", function()
+  skip_unless("zip", "unzip")
+  local text = ooxml.docx(docx(table.concat({
+    "<w:p><w:r><w:t><![CDATA[a & b < c]]></w:t></w:r></w:p>",
+    "<w:p><w:r><w:t><![CDATA[keep &amp; as is]]></w:t></w:r></w:p>",
+  })))
+  eq("a & b < c\n\nkeep &amp; as is\n", text)
+end)
+
+test("xlsx_sheets reads a shared string in CDATA", function()
+  skip_unless("zip", "unzip")
+  local out = tempdir() .. "/cdata.xlsx"
+  make_zip(out, {
+    ["xl/workbook.xml"] = '<workbook><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    ["xl/_rels/workbook.xml.rels"] = '<Relationships><Relationship Id="rId1" Type="ws" Target="worksheets/sheet1.xml"/></Relationships>',
+    ["xl/sharedStrings.xml"] = "<sst><si><t><![CDATA[a & b]]></t></si></sst>",
+    ["xl/worksheets/sheet1.xml"] = '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>',
+  })
+  local sheets = assert(ooxml.xlsx_sheets(out))
+  eq("a & b", sheets[1].rows[1][1])
+end)
+
 test("pptx reads one line break for <a:br></a:br>", function()
   skip_unless("zip", "unzip")
   local out = tempdir() .. "/test.pptx"

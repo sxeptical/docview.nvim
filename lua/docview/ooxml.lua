@@ -10,12 +10,23 @@ local function unzip_list(path)
   return vim.split(r.stdout, "\n", { trimempty = true })
 end
 
+local function expand_cdata(xml)
+  if not xml:find("<![CDATA[", 1, true) then
+    return xml
+  end
+  -- CDATA is text in which nothing is markup. Escape its "&" and "<" as element text,
+  -- so the readers' one entity-decoding pass turns it back into exactly what it held.
+  return (xml:gsub("<!%[CDATA%[(.-)%]%]>", function(text)
+    return (text:gsub("&", "&amp;"):gsub("<", "&lt;"))
+  end))
+end
+
 local function unzip_read(path, member)
   local r = vim.system({ "unzip", "-p", path, member }, { text = true }):wait()
   if r.code ~= 0 or r.stdout == "" then
     return nil
   end
-  return r.stdout
+  return expand_cdata(r.stdout)
 end
 
 local named = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" }
