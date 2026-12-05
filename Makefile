@@ -9,3 +9,10 @@ test:
 # Fails on duplicate or broken tags in doc/docview.txt.
 helptags:
 	$(NVIM) --headless -u NONE -c "try | helptags doc | catch | echo v:exception | cquit | endtry" -c quit
+
+.PHONY: bench
+
+# Reproducible, headless benchmarks (tests/bench.lua). Runs: BENCH_RUNS=7, filter:
+# BENCH_ONLY=markdown, another checkout: DOCVIEW_ROOT=.scratch/base make bench.
+bench:
+	$(NVIM) --headless -u NONE -l tests/bench.lua
