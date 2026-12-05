@@ -42,6 +42,29 @@ test("toggle keeps the view and the position when pages can't be shown", functio
   truthy(seen[1].msg:find("page view unavailable", 1, true), seen[1].msg)
 end)
 
+test("renders documents whose extension is in mixed case", function()
+  local dir = tempdir()
+  local file = dir .. "/Report.DocX"
+  vim.fn.writefile({ "not a real document" }, file)
+  local old_ignore, old_converters = vim.o.fileignorecase, docview.converters.docx
+  -- As on a case-sensitive file system: the packaged upper- and lower-case patterns miss this.
+  vim.o.fileignorecase = false
+  docview.converters.docx = {
+    { name = "test", ft = "text", available = function() return true end, run = function() return "Hello docview" end },
+  }
+  local ok, err = pcall(function()
+    docview.register()
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    eq("text", vim.b.docview and vim.b.docview.view)
+    eq({ "Hello docview" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  end)
+  vim.o.fileignorecase = old_ignore
+  docview.converters.docx = old_converters
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 test("text_lines turns a failure into advice", function()
   local lines, ft = docview.text_lines("/x/doc.pptx", "pptx", nil, { "built-in: failed" })
   eq("text", ft)

@@ -702,10 +702,22 @@ function M.register()
       end
     end,
   })
+  -- What other plugins (the zip one) handle, matched literally, so `claim` can drop it.
   local patterns = {}
+  -- What opens documents. Extensions are often typed in mixed case (Report.Pdf), which
+  -- the two literal patterns would miss on systems where file name matching is case-sensitive.
+  local file_patterns = {}
   for _, ext in ipairs(M.config.extensions) do
-    patterns[#patterns + 1] = "*." .. ext:lower()
+    local lower = ext:lower()
+    patterns[#patterns + 1] = "*." .. lower
     patterns[#patterns + 1] = "*." .. ext:upper()
+    local any = {}
+    for i = 1, #lower do
+      local char = lower:sub(i, i)
+      local upper = char:upper()
+      any[i] = char ~= upper and ("[" .. char .. upper .. "]") or char
+    end
+    file_patterns[#file_patterns + 1] = "*." .. table.concat(any)
   end
   if #patterns == 0 then
     return
@@ -721,7 +733,7 @@ function M.register()
   })
   vim.api.nvim_create_autocmd("BufReadCmd", {
     group = group,
-    pattern = patterns,
+    pattern = file_patterns,
     desc = "docview: render documents",
     callback = function(ev)
       claim(patterns)
