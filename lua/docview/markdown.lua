@@ -1267,6 +1267,10 @@ function blocks(lines, base, max, opts, depth)
         bullet, sub[1] = box == " " and "☐" or "☑", sub[1]:sub(5)
       end
       local rows, unbreakable = blocks(sub, src - 1, max - width(bullet) - 1, opts, depth + 1)
+      if #rows == 0 then
+        -- A marker with nothing after it still shows its bullet.
+        rows = { {} }
+      end
       local w = width(bullet) + 1
       put(prefixed(rows, { bullet .. " ", hl = { "@markup.list.markdown" } }, { (" "):rep(w) }), (unbreakable or 0) + w)
       i = after

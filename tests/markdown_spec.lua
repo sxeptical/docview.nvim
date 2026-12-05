@@ -131,6 +131,11 @@ test("merged cells keep their place", function()
 +--------------+]]))
 end)
 
+test("a list item with no text keeps its bullet", function()
+  eq({ "•" }, render("-"))
+  eq({ "•", "• next" }, render("-\n- next"))
+end)
+
 test("a footnote definition with no text keeps its label", function()
   eq({ "[1]" }, render("[^1]:"))
 end)
