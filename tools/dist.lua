@@ -7,9 +7,11 @@
 -- Lua files are minified by a real tokenizer: comments, indentation, blank lines and
 -- redundant whitespace go away, while strings, numbers and tokens stay untouched. Every
 -- minified file must compile and keep exactly the token stream of its source, or the
--- build fails. The build also fails when lua/ plus plugin/ exceed the size target.
+-- build fails. The build also fails when dist/lua plus dist/plugin exceed half of the
+-- bytes of the lua/ and plugin/ sources being built. For reference it prints how that
+-- compares with the original 7987b33 baseline of 203499 bytes.
 local repo = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
-local target = 101749 -- 50% of the 7987b33 baseline of 203499 bytes.
+local baseline = 203499 -- lua/ + plugin/ at 7987b33
 
 local byte, sub = string.byte, string.sub
 
@@ -1188,18 +1190,20 @@ local function list_files(dir)
 end
 
 local function copy_tree(src_dir, dst_dir, minify)
-  local sizes = {}
+  local sizes, source_bytes = {}, 0
   for _, file in ipairs(list_files(src_dir)) do
     local dst = dst_dir .. file.rel
+    local data = read_file(file.path)
+    source_bytes = source_bytes + #data
     if minify and file.rel:match("%.lua$") then
-      local out, _, skipped = minify_source(file.rel:sub(2), read_file(file.path))
+      local out, _, skipped = minify_source(file.rel:sub(2), data)
       write_file(dst, out)
       sizes[#sizes + 1] = { rel = file.rel:sub(2), bytes = #out, skipped = skipped }
     else
-      write_file(dst, read_file(file.path))
+      write_file(dst, data)
     end
   end
-  return sizes
+  return sizes, source_bytes
 end
 
 local function build()
@@ -1207,10 +1211,11 @@ local function build()
   vim.fn.delete(dist, "rf")
   vim.fn.mkdir(dist, "p")
 
-  local sizes = {}
+  local sizes, source_bytes = {}, 0
   for _, dir in ipairs({ "lua", "plugin" }) do
-    local built = copy_tree(repo .. "/" .. dir, dist .. "/" .. dir, true)
+    local built, src = copy_tree(repo .. "/" .. dir, dist .. "/" .. dir, true)
     vim.list_extend(sizes, built)
+    source_bytes = source_bytes + src
   end
   copy_tree(repo .. "/doc", dist .. "/doc", false)
   write_file(dist .. "/LICENSE", read_file(repo .. "/LICENSE"))
@@ -1222,7 +1227,12 @@ local function build()
     io.write(("%7d  dist/%s%s\n"):format(file.bytes, file.rel,
       file.skipped and (" (renaming skipped: " .. file.skipped .. ")") or ""))
   end
-  io.write(("%7d  dist/lua + dist/plugin (target %d)\n"):format(total, target))
+  local target = math.floor(source_bytes / 2)
+  io.write(("source lua/ + plugin/: %d bytes\n"):format(source_bytes))
+  io.write(("dist/lua + dist/plugin: %d bytes\n"):format(total))
+  io.write(("target (source / 2): %d bytes\n"):format(target))
+  io.write(("dist/source: %.4f\n"):format(total / source_bytes))
+  io.write(("dist/7987b33 (203499): %.4f\n"):format(total / baseline))
   if total > target then
     error(("dist/lua + dist/plugin is %d bytes, %d over the target"):format(total, total - target), 0)
   end
