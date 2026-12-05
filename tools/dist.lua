@@ -1056,7 +1056,7 @@ local function minify_source(name, src)
     skipped = what
   end
 
-  local plan = { list = {} }
+  local plan = rename and alias_plan(orig, bindings, free) or { list = {} }
   local prelude = alias_prelude(plan)
 
   local parts = {}
