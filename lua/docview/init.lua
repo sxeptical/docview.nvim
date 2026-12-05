@@ -730,11 +730,7 @@ end
 
 function M.register()
   vim.api.nvim_clear_autocmds({ group = group })
-  -- The picker hook needs the preview module's code; install it at the next event-loop
-  -- tick, once startup is over, rather than while the plugin is loading.
-  vim.schedule(function()
-    require("docview.preview").hook()
-  end)
+  require("docview.preview").hook()
   vim.api.nvim_create_autocmd("FileType", {
     group = group,
     desc = "docview: style Markdown files",
