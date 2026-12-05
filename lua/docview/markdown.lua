@@ -1249,6 +1249,10 @@ function blocks(lines, base, max, opts, depth)
       local sub, after = item(note_text, 4)
       local label = ("[%s] "):format(note)
       local rows = blocks(sub, src - 1, max - #label, opts, depth)
+      if #rows == 0 then
+        -- An empty definition still shows that it exists, like a non-empty one.
+        rows = { {} }
+      end
       put(prefixed(rows, { label, hl = { "@markup.link" } }, { (" "):rep(#label) }))
       i = after
     elseif marker then

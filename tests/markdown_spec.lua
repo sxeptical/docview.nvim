@@ -127,6 +127,10 @@ test("merged cells keep their place", function()
 +--------------+]]))
 end)
 
+test("a footnote definition with no text keeps its label", function()
+  eq({ "[1]" }, render("[^1]:"))
+end)
+
 test("tables without a separator or with an empty header have no header", function()
   local expected = { "╭───┬───╮", "│ a │ b │", "│ c │ d │", "╰───┴───╯" }
   eq(expected, render("| a | b |\n| c | d |"))
