@@ -65,6 +65,38 @@ test("renders documents whose extension is in mixed case", function()
   end
 end)
 
+test("a converter killed by a signal is a failure, not partial text", function()
+  local old = docview.converters.tst
+  local killed = {
+    name = "killed",
+    available = function() return true end,
+    argv = function() return { "sh", "-c", "printf partial; kill -TERM $$" } end,
+  }
+  local good = {
+    name = "good",
+    ft = "text",
+    available = function() return true end,
+    run = function() return "good text" end,
+  }
+  docview.converters.tst = { killed, good }
+  local ok, err = pcall(function()
+    local text, conv = docview.convert("/tmp/x.tst", "tst")
+    eq("good text", text)
+    eq("good", conv.name)
+    local done, got, got_conv = false, nil, nil
+    docview.convert_async("/tmp/x.tst", "tst", function(t, c)
+      got, got_conv, done = t, c, true
+    end)
+    truthy(vim.wait(5000, function() return done end), "convert_async did not finish")
+    eq("good text", got)
+    eq("good", got_conv.name)
+  end)
+  docview.converters.tst = old
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 test("text_lines turns a failure into advice", function()
   local lines, ft = docview.text_lines("/x/doc.pptx", "pptx", nil, { "built-in: failed" })
   eq("text", ft)

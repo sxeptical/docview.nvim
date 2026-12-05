@@ -92,6 +92,10 @@ local function exec(cmd, env)
     return nil, obj
   end
   local r = obj:wait(M.config.timeout)
+  -- A process killed by a signal can report exit code 0, with only part of its output.
+  if (r.signal or 0) ~= 0 then
+    return nil, ("killed by signal %d"):format(r.signal)
+  end
   if r.code ~= 0 then
     local err = vim.trim(r.stderr or "")
     return nil, err ~= "" and err or ("exited with code " .. r.code)
@@ -332,10 +336,12 @@ function M.convert_async(path, ext, cb)
       local ok, err = pcall(vim.system, conv.argv(path), opts, function(r)
         vim.schedule(function()
           done()
-          if r.code == 0 and (not conv.exclusive or vim.trim(r.stdout or "") ~= "") then
+          -- A process killed by a signal can report exit code 0, with only part of its output.
+          local killed = (r.signal or 0) ~= 0
+          if r.code == 0 and not killed and (not conv.exclusive or vim.trim(r.stdout or "") ~= "") then
             return cb(r.stdout, conv)
           end
-          local msg = vim.trim(r.stderr or "")
+          local msg = killed and ("killed by signal " .. r.signal) or vim.trim(r.stderr or "")
           fail(msg ~= "" and msg or ("exited with code " .. r.code))
         end)
       end)
