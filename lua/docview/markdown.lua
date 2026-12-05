@@ -11,6 +11,18 @@ local BORDER = "DocviewBorder"
 -- Bytes at which M.inline has something to do; a string without them is plain text.
 local INLINE = "[\\`*_~%[!<&\n$]"
 
+-- Most tokens have no highlight of their own, and tokens are made by the thousand: share
+-- one empty list, and copy it before adding a highlight.
+local EMPTY_HL = {}
+local function add_hl(tok, hl)
+  local list = tok.hl
+  if list == EMPTY_HL or not list then
+    tok.hl = { hl }
+  else
+    list[#list + 1] = hl
+  end
+end
+
 local width_cache, width_cached = {}, 0
 
 local function width(s)
@@ -120,7 +132,7 @@ function M.inline(src, opts)
   local toks, delims = {}, {}
   local function push(s, e, text, hl, url)
     if e >= s then
-      toks[#toks + 1] = { s = s, e = e, text = text or src:sub(s, e), hl = { hl }, url = url }
+      toks[#toks + 1] = { s = s, e = e, text = text or src:sub(s, e), hl = hl and { hl } or EMPTY_HL, url = url }
     end
   end
   -- The tokens of `src:sub(s, e)`, within a link.
@@ -130,12 +142,14 @@ function M.inline(src, opts)
     end
     local text = src:sub(s, e)
     if not text:find(INLINE) then
-      toks[#toks + 1] = { s = s, e = e, text = text, hl = hl and { hl } or {}, url = url }
+      toks[#toks + 1] = { s = s, e = e, text = text, hl = hl and { hl } or EMPTY_HL, url = url }
       return
     end
     for _, tok in ipairs(M.inline(text, opts)) do
       tok.s, tok.e, tok.url = tok.s + s - 1, tok.e + s - 1, url or tok.url
-      tok.hl[#tok.hl + 1] = hl
+      if hl then
+        add_hl(tok, hl)
+      end
       toks[#toks + 1] = tok
     end
   end
@@ -361,7 +375,7 @@ function M.inline(src, opts)
         toks[i].text = ""
       end
       for i = from + use, to - 1 do
-        toks[i].hl[#toks[i].hl + 1] = hl
+        add_hl(toks[i], hl)
       end
       for i = oi + 1, ci - 1 do
         delims[i].low = delims[i].high + 1
@@ -382,7 +396,9 @@ local function segments(src, opts, hl)
   local segs = {}
   for _, tok in ipairs(M.inline(src, opts)) do
     if tok.text ~= "" then
-      tok.hl[#tok.hl + 1] = hl
+      if hl then
+        add_hl(tok, hl)
+      end
       segs[#segs + 1] = { tok.text, hl = tok.hl, url = tok.url }
     end
   end
