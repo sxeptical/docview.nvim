@@ -751,8 +751,9 @@ end
 --- Bindings that tests find through debug.getupvalue. Keep their names or the tests fail.
 local protected_names = { page_count = true, schedule = true }
 
---- Gives the most-used bindings the shortest names, avoiding keywords and free names.
-local function assign_names(bindings, free)
+--- Gives the most-used bindings the shortest names. Names may be reused in scopes that
+--- do not nest, but never along one chain, and never for keywords or free names.
+local function assign_names(bindings, free, all_scopes)
   local avoid = {}
   for word in pairs(keywords) do
     avoid[word] = true
@@ -764,29 +765,257 @@ local function assign_names(bindings, free)
     avoid[word] = true
   end
   avoid.self = true
-  table.sort(bindings, function(a, b)
-    if a.count ~= b.count then
-      return a.count > b.count
+  for _, scope in ipairs(all_scopes) do
+    local used = {}
+    if scope.parent then
+      for word in pairs(scope.parent.all_used) do
+        used[word] = true
+      end
     end
-    return a.id < b.id
-  end)
-  local next_name = 0
-  for _, b in ipairs(bindings) do
-    if b.fixed then
-      b.new = b.fixed
-    elseif protected_names[b.name] then
-      b.new = b.name
-    else
+    local list = {}
+    for _, b in ipairs(scope.bindings) do
+      if b.fixed then
+        b.new = b.fixed
+        used[b.fixed] = true
+      elseif protected_names[b.name] then
+        b.new = b.name
+        used[b.name] = true
+      else
+        list[#list + 1] = b
+      end
+    end
+    table.sort(list, function(a, b)
+      if a.count ~= b.count then
+        return a.count > b.count
+      end
+      return a.id < b.id
+    end)
+    for _, b in ipairs(list) do
+      local i = 0
       repeat
-        b.new = short_name(next_name)
-        next_name = next_name + 1
-      until not avoid[b.new]
+        b.new = short_name(i)
+        i = i + 1
+      until not avoid[b.new] and not used[b.new]
+      used[b.new] = true
     end
+    scope.all_used = used
   end
 end
 
 local function emitted(t)
   return t.bind and t.bind.new or t.raw
+end
+
+-- Functions that the tests patch at runtime; capturing one would hide the patch.
+local alias_forbidden = { ["vim.notify"] = true, ["vim.fn.executable"] = true }
+
+-- Only namespaces and library functions whose value does not change. In particular,
+-- never capture a data field such as vim.b.docview or vim.v.count: those are expected
+-- to change after the module loads.
+local alias_tables = {
+  vim = true, ["vim.api"] = true, ["vim.fn"] = true, ["vim.uv"] = true, ["vim.log"] = true,
+  string = true, table = true, math = true, os = true, io = true, coroutine = true,
+  debug = true, utf8 = true, bit = true, jit = true,
+}
+local alias_single = {
+  require = true, ipairs = true, pairs = true, pcall = true, tostring = true,
+  tonumber = true, type = true, error = true, assert = true, setmetatable = true,
+  getmetatable = true, next = true, select = true, unpack = true, rawget = true,
+  rawset = true, rawequal = true, string = true, table = true, math = true, os = true,
+  io = true, coroutine = true, debug = true, utf8 = true, vim = true, bit = true,
+  jit = true,
+}
+
+local function alias_allowed(text)
+  if alias_forbidden[text] then
+    return false
+  end
+  if alias_tables[text] or alias_single[text] then
+    return true
+  end
+  local prefix = text:match("^(.*)%.[^.]+$")
+  return prefix ~= nil and alias_tables[prefix] ~= nil
+end
+
+local function chain_parts(text)
+  local parts = {}
+  for part in text:gmatch("[^.]+") do
+    parts[#parts + 1] = part
+  end
+  return parts
+end
+
+local function chain_matches(c, tokens, i)
+  if not tokens[i] or not tokens[i].free or tokens[i].raw ~= c.parts[1] then
+    return false
+  end
+  if tokens[i - 1] and tokens[i - 1].raw == "function" then
+    return false
+  end
+  local j = i + 1
+  for p = 2, #c.parts do
+    if not (tokens[j] and tokens[j].raw == "." and tokens[j + 1]
+      and tokens[j + 1].kind == "name" and tokens[j + 1].raw == c.parts[p]) then
+      return false
+    end
+    j = j + 2
+  end
+  return true
+end
+
+--- True when the chain is the target of an assignment, which must stay a global.
+local function assigned_at(c, tokens, i)
+  local next_token = tokens[i + c.ntok]
+  return next_token ~= nil and (next_token.raw == "=" or next_token.raw == ",")
+end
+
+--- Finds repeated free chains (`vim.api.nvim_buf_set_extmark`, `require`, ...) worth
+--- caching in a short file-level local. Aliases are plain locals, so the token check can
+--- expand them back to the source chain it captured.
+local function alias_plan(tokens, bindings, free)
+  local candidates = {}
+  local function add(text, ntok)
+    local c = candidates[text]
+    if not c then
+      c = { text = text, ntok = ntok, count = 0 }
+      candidates[text] = c
+    end
+    c.count = c.count + 1
+  end
+  for i, t in ipairs(tokens) do
+    if t.kind == "name" and t.free then
+      local text, j, ntok = t.raw, i + 1, 1
+      add(text, ntok)
+      while tokens[j] and tokens[j].raw == "." and tokens[j + 1]
+        and tokens[j + 1].kind == "name" do
+        text = text .. "." .. tokens[j + 1].raw
+        ntok = ntok + 2
+        j = j + 2
+        add(text, ntok)
+      end
+    end
+  end
+  local list = {}
+  for _, c in pairs(candidates) do
+    if #c.text > 1 and alias_allowed(c.text) then
+      c.parts = chain_parts(c.text)
+      c.potential = c.count * (#c.text - 1) - (10 + #c.text)
+      if c.potential > 4 then
+        list[#list + 1] = c
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.potential ~= b.potential then
+      return a.potential > b.potential
+    end
+    return #a.text > #b.text
+  end)
+  local chosen = {}
+  for i = 1, math.min(#list, 24) do
+    chosen[#chosen + 1] = list[i]
+  end
+  -- Longer aliases win matches, so drop the ones that no longer pay for themselves.
+  for _ = 1, 6 do
+    local counts = {}
+    for _, c in ipairs(chosen) do
+      counts[c] = 0
+    end
+    for i = 1, #tokens do
+      local best
+      for _, c in ipairs(chosen) do
+        if (not best or c.ntok > best.ntok) and chain_matches(c, tokens, i)
+          and not assigned_at(c, tokens, i) then
+          best = c
+        end
+      end
+      if best then
+        counts[best] = counts[best] + 1
+      end
+    end
+    local keep = {}
+    for _, c in ipairs(chosen) do
+      c.saves = counts[c] * (#c.text - 1) - (10 + #c.text)
+      if c.saves > 2 then
+        keep[#keep + 1] = c
+      end
+    end
+    table.sort(keep, function(a, b)
+      return a.saves > b.saves
+    end)
+    if #keep > 24 then
+      keep = { unpack(keep, 1, 24) }
+    end
+    if #keep == #chosen then
+      chosen = keep
+      break
+    end
+    chosen = keep
+  end
+  if #chosen == 0 then
+    return { list = {} }
+  end
+  local taken = {}
+  for word in pairs(keywords) do
+    taken[word] = true
+  end
+  for word in pairs(free) do
+    taken[word] = true
+  end
+  for _, b in ipairs(bindings) do
+    taken[b.new] = true
+  end
+  taken.self = true
+  local next_name = 0
+  for _, c in ipairs(chosen) do
+    local name
+    repeat
+      name = short_name(next_name)
+      next_name = next_name + 1
+    until not taken[name]
+    taken[name] = true
+    c.name = name
+  end
+  return { list = chosen }
+end
+
+local function best_alias(plan, tokens, i)
+  local best
+  for _, c in ipairs(plan.list) do
+    if (not best or c.ntok > best.ntok) and chain_matches(c, tokens, i)
+      and not assigned_at(c, tokens, i) then
+      best = c
+    end
+  end
+  return best
+end
+
+local function alias_prelude(plan)
+  local out = {}
+  for _, c in ipairs(plan.list) do
+    out[#out + 1] = { kind = "name", raw = "local" }
+    out[#out + 1] = { kind = "name", raw = c.name }
+    out[#out + 1] = { kind = "symbol", raw = "=" }
+    for p, part in ipairs(c.parts) do
+      if p > 1 then
+        out[#out + 1] = { kind = "symbol", raw = "." }
+      end
+      out[#out + 1] = { kind = "name", raw = part }
+    end
+  end
+  return out
+end
+
+local function same_token_list(a, b)
+  if #a ~= #b then
+    return false
+  end
+  for i = 1, #a do
+    if a[i].kind ~= b[i].kind or a[i].raw ~= b[i].raw then
+      return false
+    end
+  end
+  return true
 end
 
 --- True when writing `prev` directly before `next` would merge them into other tokens.
@@ -817,25 +1046,47 @@ local function minify_source(name, src)
     error(("%s: the source does not compile: %s"):format(name, err), 0)
   end
 
-  local bindings, free = bind_scopes(orig, name)
+  local bindings, free, all_scopes = bind_scopes(orig, name)
   local dynamic, what = uses_dynamic(orig)
   local rename = not dynamic
   local skipped
   if rename then
-    assign_names(bindings, free)
+    assign_names(bindings, free, all_scopes)
   else
     skipped = what
   end
 
+  local plan = { list = {} }
+  local prelude = alias_prelude(plan)
+
   local parts = {}
   local prev
-  for _, t in ipairs(orig) do
-    local et = { kind = t.kind, raw = rename and emitted(t) or t.raw }
-    if prev and needs_separator(table.concat(parts), prev, et) then
+  local function push(t)
+    if prev and needs_separator(table.concat(parts), prev, t) then
       parts[#parts + 1] = " "
     end
-    parts[#parts + 1] = et.raw
-    prev = et
+    parts[#parts + 1] = t.raw
+    prev = t
+  end
+  for _, t in ipairs(prelude) do
+    push(t)
+  end
+  local body = {}
+  local at = 1
+  while at <= #orig do
+    local c = best_alias(plan, orig, at)
+    if c then
+      local t = { kind = "name", raw = c.name }
+      push(t)
+      body[#body + 1] = { kind = t.kind, raw = t.raw, alias = c }
+      at = at + c.ntok
+    else
+      local t = orig[at]
+      local et = { kind = t.kind, raw = rename and emitted(t) or t.raw }
+      push(et)
+      body[#body + 1] = { kind = et.kind, raw = et.raw }
+      at = at + 1
+    end
   end
   local out = table.concat(parts)
 
@@ -844,24 +1095,55 @@ local function minify_source(name, src)
     error(("%s: the minified file does not compile: %s"):format(name, err), 0)
   end
   local again = code_tokens(tokenize(out, { name = name }))
-  local function output(t)
-    return rename and emitted(t) or t.raw
+
+  local actual_prelude = {}
+  for i = 1, #prelude do
+    actual_prelude[i] = again[i]
   end
-  local at
-  if #orig ~= #again then
-    at = math.min(#orig, #again) + 1
-  else
-    for i = 1, #orig do
-      if orig[i].kind ~= again[i].kind or output(orig[i]) ~= again[i].raw then
-        at = i
-        break
+  if not same_token_list(prelude, actual_prelude) then
+    error(("%s: the alias prelude did not tokenize back"):format(name), 0)
+  end
+  local actual_body = {}
+  for i = #prelude + 1, #again do
+    actual_body[#actual_body + 1] = again[i]
+  end
+  if not same_token_list(body, actual_body) then
+    local i = 1
+    while body[i] and actual_body[i] and body[i].kind == actual_body[i].kind
+      and body[i].raw == actual_body[i].raw do
+      i = i + 1
+    end
+    error(("%s: token stream changed at body token %d (%q -> %q)"):format(
+      name, i, body[i] and body[i].raw or "<eof>", actual_body[i] and actual_body[i].raw or "<eof>"),
+      0)
+  end
+  -- Expanding every alias must give back exactly the source under the local-name mapping.
+  local expansion = {}
+  for _, e in ipairs(body) do
+    if e.alias then
+      for p, part in ipairs(e.alias.parts) do
+        if p > 1 then
+          expansion[#expansion + 1] = { kind = "symbol", raw = "." }
+        end
+        expansion[#expansion + 1] = { kind = "name", raw = part }
       end
+    else
+      expansion[#expansion + 1] = { kind = e.kind, raw = e.raw }
     end
   end
-  if at then
-    error(("%s: token stream changed at token %d (%q -> %q)"):format(
-      name, at, orig[at] and output(orig[at]) or "<eof>", again[at] and again[at].raw or "<eof>"),
-      0)
+  local expected = {}
+  for i, t in ipairs(orig) do
+    expected[i] = { kind = t.kind, raw = rename and emitted(t) or t.raw }
+  end
+  if not same_token_list(expected, expansion) then
+    local i = 1
+    while expected[i] and expansion[i] and expected[i].kind == expansion[i].kind
+      and expected[i].raw == expansion[i].raw do
+      i = i + 1
+    end
+    error(("%s: alias expansion differs at token %d (%q -> %q)"):format(
+      name, i, expected[i] and expected[i].raw or "<eof>",
+      expansion[i] and expansion[i].raw or "<eof>"), 0)
   end
   return out, #orig, skipped
 end
@@ -1006,6 +1288,9 @@ local rename_cases = {
   "local x = 1 local y = 2 do local z = x + y return z end",
   "local ok = true if ok then local n = 3 return n else return 0 end",
   "local n = 0 while n < 3 do local m = n n = m + 1 end return n",
+  "local load = function(x) return x + 1 end return load(1)",
+  "local x = 0 x = x + math.floor(1.5) x = x + math.floor(2.5) x = x + math.floor(3.5) x = x + math.floor(4.5) x = x + math.floor(5.5) return x",
+  "local a = string.rep('a', 2) local b = string.rep('b', 3) local c = string.rep('c', 4) local d = string.rep('d', 5) return a .. b .. c .. d",
 }
 
 local function pack(...)
