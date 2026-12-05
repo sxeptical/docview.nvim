@@ -11,6 +11,8 @@ if dist_env and dist_env ~= "" then
   if #root > 1 then
     root = root:gsub("/+$", "")
   end
+  -- Child Neovims started by specs inherit this (style_spec starts one).
+  vim.env.DOCVIEW_ROOT = root
 end
 vim.opt.rtp:prepend(root)
 
