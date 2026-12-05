@@ -106,26 +106,59 @@ function M.csv_to_sheets(lines)
       if in_quotes then
         field[#field + 1] = "\n"
       end
-      local i = 1
-      while i <= #line do
-        local ch = line:sub(i, i)
-        if in_quotes then
-          if ch == '"' and line:sub(i + 1, i + 1) == '"' then
-            field[#field + 1] = '"'
-            i = i + 1
-          elseif ch == '"' then
-            in_quotes = false
-          else
-            field[#field + 1] = ch
+      if not in_quotes and not line:find('"', 1, true) then
+        -- No quote, so the line is plain comma-separated fields.
+        local start = 1
+        while true do
+          local comma = line:find(",", start, true)
+          if not comma then
+            field = { line:sub(start) }
+            break
           end
-        elseif ch == '"' and #field == 0 then
-          in_quotes = true
-        elseif ch == "," then
-          finish_field()
-        else
-          field[#field + 1] = ch
+          row[#row + 1] = line:sub(start, comma - 1)
+          start = comma + 1
         end
-        i = i + 1
+      else
+        -- Quotes are only special at the start of a field and inside it; copy the text
+        -- between them in runs rather than one character at a time.
+        local i = 1
+        while i <= #line do
+          if in_quotes then
+            local q = line:find('"', i, true)
+            if not q then
+              field[#field + 1] = line:sub(i)
+              break
+            end
+            if q > i then
+              field[#field + 1] = line:sub(i, q - 1)
+            end
+            if line:sub(q + 1, q + 1) == '"' then
+              field[#field + 1] = '"'
+              i = q + 2
+            else
+              in_quotes = false
+              i = q + 1
+            end
+          else
+            local special = line:find('[",]', i)
+            if not special then
+              field[#field + 1] = line:sub(i)
+              break
+            end
+            if special > i then
+              field[#field + 1] = line:sub(i, special - 1)
+            end
+            local ch = line:sub(special, special)
+            if ch == '"' and #field == 0 then
+              in_quotes = true
+            elseif ch == "," then
+              finish_field()
+            else
+              field[#field + 1] = ch
+            end
+            i = special + 1
+          end
+        end
       end
       if not in_quotes then
         finish_row()
