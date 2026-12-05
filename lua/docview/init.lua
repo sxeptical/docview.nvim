@@ -134,10 +134,10 @@ local function pandoc(from)
   }
 end
 
-local function command(name, args, ft)
+local function command(name, args)
   return {
     name = name,
-    ft = ft or "text",
+    ft = "text",
     available = function()
       return has(name)
     end,
@@ -405,18 +405,19 @@ function M.text_lines(path, ext, text, conv)
     end
     return lines, conv.ft, conv.reflow
   end
+  local install = require("docview.install")
   local lines = { ("docview: could not convert %s"):format(vim.fn.fnamemodify(path, ":t")), "" }
   if #conv == 0 then
     lines[#lines + 1] = "No converter for ." .. ext .. " is installed."
   else
     for _, err in ipairs(conv) do
-      vim.list_extend(lines, vim.split(require("docview.install").pandoc_too_old(err) or err, "\n", { plain = true }))
+      vim.list_extend(lines, vim.split(install.pandoc_too_old(err) or err, "\n", { plain = true }))
     end
   end
   -- Only suggest installing a tool that is missing; an installed one failed for a reason above.
-  local tool = install_hints[ext] and require("docview.install").pick(install_hints[ext])
-  if tool and not require("docview.install").installed(tool) then
-    vim.list_extend(lines, { "", "Try: " .. require("docview.install").hint(tool) })
+  local tool = install_hints[ext] and install.pick(install_hints[ext])
+  if tool and not install.installed(tool) then
+    vim.list_extend(lines, { "", "Try: " .. install.hint(tool) })
   end
   lines[#lines + 1] = "Press gO (or run :DocviewOpen) to open it in its default application."
   return lines, "text"
