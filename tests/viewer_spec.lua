@@ -226,6 +226,22 @@ test("goto_page lands on a page's header, in either direction", function()
   eq(3, vim.api.nvim_win_get_cursor(0)[1])
 end)
 
+test("goto_page names a page too large to be represented as the user typed it", function()
+  pages_buffer()
+  for _, given in ipairs({ "99999999999999999999", "1e20" }) do
+    local seen = notifications(function()
+      docview.goto_page(given)
+    end)
+    eq(vim.log.levels.WARN, seen[1].level)
+    truthy(seen[1].msg:find(given, 1, true), seen[1].msg)
+  end
+  -- Ordinary out-of-range numbers keep their existing message.
+  local seen = notifications(function()
+    docview.goto_page(9)
+  end)
+  eq("docview: no page 9; the document has 3 pages", seen[1].msg)
+end)
+
 test("goto_page says what went wrong", function()
   pages_buffer()
   docview.goto_page(2)

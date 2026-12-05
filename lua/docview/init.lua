@@ -654,8 +654,11 @@ function M.goto_page(page)
   if vim.fn.search(([[^\s*── Page %d of \d\+ ──]]):format(page), "w") == 0 then
     local header = vim.fn.search(page_pattern, "wcn")
     local total = header > 0 and tonumber(vim.fn.getline(header):match("of (%d+)"))
+    -- "%d" saturates above 2^53; say what the user typed instead of a wrong number.
+    local named = page <= 9007199254740992 and ("%d"):format(page)
+      or (type(given) == "string" and vim.trim(given) or tostring(page))
     return vim.notify(
-      total and ("docview: no page %d; the document has %d pages"):format(page, total)
+      total and ("docview: no page %s; the document has %d pages"):format(named, total)
         or "docview: no page headers in this view (the text view has them for PDFs only)",
       vim.log.levels.WARN
     )
