@@ -13,6 +13,17 @@ local packages = {
   zip = { brew = "zip", apt = "zip unzip", dnf = "zip unzip", pacman = "zip unzip", zypper = "zip unzip" },
 }
 
+-- Official download/install pages, for a Mac without Homebrew: suggesting a command
+-- that isn't there would not help, so messages point at the tool's own page instead.
+local urls = {
+  ghostscript = "https://ghostscript.com/releases/",
+  libreoffice = "https://www.libreoffice.org/download/",
+  pandoc = "https://pandoc.org/installing.html",
+  poppler = "https://poppler.freedesktop.org/",
+  antiword = "https://www.antiword.org/",
+  zip = "https://infozip.sourceforge.net/",
+}
+
 local managers = {
   { name = "apt", bin = "apt-get", cmd = "sudo apt install %s" },
   { name = "dnf", bin = "dnf", cmd = "sudo dnf install %s" },
@@ -26,7 +37,10 @@ local function detect()
   if manager == nil then
     manager = false
     if vim.fn.has("mac") == 1 then
-      manager = { name = "brew", cmd = "brew install %s" }
+      -- Homebrew is what macOS hints use, but only when it is actually there.
+      if vim.fn.executable("brew") == 1 then
+        manager = { name = "brew", cmd = "brew install %s" }
+      end
     else
       for _, m in ipairs(managers) do
         if vim.fn.executable(m.bin) == 1 then
@@ -130,13 +144,17 @@ function M.pick(tools)
   return tools[1]
 end
 
---- The command that installs `tool` here, e.g. "sudo apt install poppler-utils", or a
---- plain "install <tool>" when the package manager or package is unknown.
+--- The command that installs `tool` here, e.g. "sudo apt install poppler-utils", or the
+--- tool's official download page on a Mac without Homebrew, or a plain "install <tool>"
+--- when nothing else is known.
 function M.hint(tool)
   local m = detect()
   local pkg = m and packages[tool] and packages[tool][m.name]
   if pkg then
     return m.cmd:format(pkg)
+  end
+  if vim.fn.has("mac") == 1 and vim.fn.executable("brew") == 0 then
+    return urls[tool] or ("install " .. tool)
   end
   return "install " .. tool
 end
