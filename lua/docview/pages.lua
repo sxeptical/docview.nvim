@@ -143,6 +143,10 @@ local function snacks_dpi(png)
   return x / 100
 end
 
+-- Cache folders with a conversion queued or running for a picker preview, which have no
+-- M.state entry yet: `dir -> how many conversions`. Cleanup must leave them too.
+local preparing = {}
+
 --- Whether a cache folder is being shown right now (so cleanup must leave it alone).
 function M.in_use(dir)
   for _, st in pairs(M.state) do
@@ -150,7 +154,7 @@ function M.in_use(dir)
       return true
     end
   end
-  return false
+  return preparing[dir] ~= nil
 end
 
 -- One folder per version of a document: "<path hash>-<version hash>", so the versions of
@@ -244,7 +248,11 @@ local function to_pdf(st, cb, preview)
     -- replaces older ones that haven't started yet.
     for i = #office_queue, 1, -1 do
       if office_queue[i].preview then
-        table.remove(office_queue, i)
+        local dropped = table.remove(office_queue, i)
+        -- Tell it it will not run, so `M.prepare` can stop keeping the folder in use.
+        if dropped.cb then
+          dropped.cb(nil)
+        end
       end
     end
   end
@@ -765,7 +773,16 @@ function M.prepare(path, cb)
   if cached then
     return cb(true)
   end
+  preparing[dir] = (preparing[dir] or 0) + 1
   to_pdf(st, function(pdf)
+    local count = preparing[dir]
+    if count then
+      if count <= 1 then
+        preparing[dir] = nil
+      else
+        preparing[dir] = count - 1
+      end
+    end
     if pdf then
       cb(false)
     end
