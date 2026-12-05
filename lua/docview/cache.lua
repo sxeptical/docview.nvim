@@ -23,16 +23,20 @@ local function stat(path)
   return vim.uv.fs_stat(path)
 end
 
--- The first line of a file, as readfile()[1] would give it; nil when it can't be read.
--- Opening it directly is much cheaper than filereadable() and readfile() on every folder.
+-- The first line of a file, as readfile()[1] would give it, and the file's size; nil when
+-- it can't be read. Opening it directly is much cheaper than filereadable() and readfile()
+-- on every folder, and reading all of it gives the size, so it need not be stat'ed too.
 local function read_first_line(path)
   local fd = io.open(path, "rb")
   if not fd then
     return nil
   end
-  local line = fd:read("*l")
+  local data = fd:read("*a")
   fd:close()
-  return line
+  if not data then
+    return nil
+  end
+  return data:match("^[^\n]*"), #data
 end
 
 -- The next entry of a scandir handle, with the type vim.fs.dir would give ("unknown" when
@@ -103,22 +107,26 @@ end
 --- document's size and whole-second modification time still gets a new folder.
 ---@param path string
 ---@param st table
+---@param prefix? string the first 12 hex of sha256(path), when it is already known
 ---@return string
-function M.version_name(path, st)
+function M.version_name(path, st, prefix)
   local key = table.concat(
     { path, st.size, st.mtime.sec, st.mtime.nsec, st.ctime.sec, st.ctime.nsec, st.ino or 0 },
     ":"
   )
-  return vim.fn.sha256(path):sub(1, 12) .. "-" .. vim.fn.sha256(key):sub(1, 12)
+  return (prefix or vim.fn.sha256(path):sub(1, 12)) .. "-" .. vim.fn.sha256(key):sub(1, 12)
 end
 
--- The version a cache folder was made for, as cache_dir() in pages.lua names it.
-local function current_name(path)
-  local st = stat(path)
-  if not st then
-    return nil
+-- Whether the folder called `name` holds the version of `path` that is on disk now. Its
+-- name starts with the document's path hash, so a folder for another document is stale
+-- without statting it or hashing a version.
+local function is_current(path, name)
+  local prefix = vim.fn.sha256(path):sub(1, 12)
+  if name:sub(1, 12) ~= prefix then
+    return false
   end
-  return M.version_name(path, st)
+  local st = stat(path)
+  return st ~= nil and M.version_name(path, st, prefix) == name
 end
 
 local function in_use(dir)
@@ -177,7 +185,7 @@ function M.prune(on_done)
   -- Adds up what is left in `dir` and deletes the zoomed-in renders that are too old;
   -- returns the size and whether anything was deleted (that changes the folder's time).
   local base, zoom_limit = require("docview").config.pages.dpi, cfg.zoom_age_days * DAY
-  local function scan_documents_dir(dir)
+  local function scan_documents_dir(dir, source_size)
     local total, deleted = 0, false
     local handle = vim.uv.fs_scandir(dir)
     while handle do
@@ -191,25 +199,30 @@ function M.prune(on_done)
         kind = lst and lst.type or "unknown"
       end
       if kind == "file" then
-        local fst = vim.uv.fs_lstat(full)
-        local remove
-        if fst and now - fst.mtime.sec > DAY then
-          -- Renders write chunk-*.png first and rename them; one left by a killed render
-          -- (or a killed Neovim) is useless. No render takes a day, so none is running.
-          remove = name:match("^chunk%-.*%.png$") ~= nil
-        end
-        if fst and not remove and now - fst.mtime.sec > zoom_limit then
-          -- Only old files can be zoomed-in renders; fresh ones skip the name parsing.
-          local dpi = name:match("^page%-%d+%-(%d+)%.png$")
-          remove = dpi and tonumber(dpi) ~= base
-        end
-        if remove then
-          report.freed = report.freed + fst.size
-          report.files = report.files + 1
-          vim.fn.delete(full)
-          deleted = true
+        if source_size and name == "source" then
+          -- Its size came from reading it, which is how the folder was found current.
+          total = total + source_size
         else
-          total = total + (fst and fst.size or 0)
+          local fst = vim.uv.fs_lstat(full)
+          local remove
+          if fst and now - fst.mtime.sec > DAY then
+            -- Renders write chunk-*.png first and rename them; one left by a killed render
+            -- (or a killed Neovim) is useless. No render takes a day, so none is running.
+            remove = name:match("^chunk%-.*%.png$") ~= nil
+          end
+          if fst and not remove and now - fst.mtime.sec > zoom_limit then
+            -- Only old files can be zoomed-in renders; fresh ones skip the name parsing.
+            local dpi = name:match("^page%-%d+%-(%d+)%.png$")
+            remove = dpi and tonumber(dpi) ~= base
+          end
+          if remove then
+            report.freed = report.freed + fst.size
+            report.files = report.files + 1
+            vim.fn.delete(full)
+            deleted = true
+          else
+            total = total + (fst and fst.size or 0)
+          end
         end
       elseif kind == "directory" then
         total = total + dir_size(full, 19)
@@ -248,12 +261,12 @@ function M.prune(on_done)
             -- Gone, or too old to be shown again, whatever the document says.
             remove_dir(dir)
           else
-            local source = read_first_line(dir .. "/source")
-            if not source or current_name(source) ~= name then
+            local source, source_size = read_first_line(dir .. "/source")
+            if not source or not is_current(source, name) then
               -- The document was deleted or has changed since: this version is never shown again.
               remove_dir(dir)
             else
-              local size, deleted = scan_documents_dir(dir)
+              local size, deleted = scan_documents_dir(dir, source_size)
               if deleted then
                 -- Deleting files touches the folder; put back the time it was last used.
                 vim.uv.fs_utime(dir, used, used)
