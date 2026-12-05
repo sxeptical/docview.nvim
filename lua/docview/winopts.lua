@@ -11,9 +11,14 @@ local wanted = {}
 ---@type table<number, {active:boolean, values:table<string, any>, options:table<string, any>}>
 local saved = {}
 
+-- Writing an option can trigger OptionSet handlers and a redraw, while reading it is
+-- cheap, so only options that actually differ are written.
 local function set(win, values)
   for name, value in pairs(values) do
-    pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
+    local ok, current = pcall(vim.api.nvim_get_option_value, name, { scope = "local", win = win })
+    if not ok or not vim.deep_equal(current, value) then
+      pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
+    end
   end
 end
 
@@ -30,7 +35,11 @@ local function restore(win)
 end
 
 local function apply(win, options)
-  if saved[win] and saved[win].active and saved[win].options == options then
+  local own = saved[win]
+  -- `claim` can pass a fresh table with the same values (style.edit builds one on every
+  -- call); it is still the same view, so only options that drifted need setting.
+  if own and own.active and vim.deep_equal(own.options, options) then
+    own.options = options
     return set(win, options)
   end
   -- From one view to another: back to the window's own values in between.
