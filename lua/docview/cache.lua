@@ -179,13 +179,18 @@ function M.prune(on_done)
       end
       if kind == "file" then
         local fst = vim.uv.fs_lstat(full)
-        local old_zoom
-        if fst and now - fst.mtime.sec > zoom_limit then
+        local remove
+        if fst and now - fst.mtime.sec > DAY then
+          -- Renders write chunk-*.png first and rename them; one left by a killed render
+          -- (or a killed Neovim) is useless. No render takes a day, so none is running.
+          remove = name:match("^chunk%-.*%.png$") ~= nil
+        end
+        if fst and not remove and now - fst.mtime.sec > zoom_limit then
           -- Only old files can be zoomed-in renders; fresh ones skip the name parsing.
           local dpi = name:match("^page%-%d+%-(%d+)%.png$")
-          old_zoom = dpi and tonumber(dpi) ~= base
+          remove = dpi and tonumber(dpi) ~= base
         end
-        if old_zoom then
+        if remove then
           report.freed = report.freed + fst.size
           report.files = report.files + 1
           vim.fn.delete(full)

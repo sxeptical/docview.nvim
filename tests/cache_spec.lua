@@ -217,6 +217,22 @@ test("prune reports exactly what it frees and deletes stale, aged and zoomed ren
   eq(freed, report.freed)
 end)
 
+test("prune deletes chunk files left by a killed render after a day", function()
+  vim.fn.delete(cache.root(), "rf")
+  local file = tempdir() .. "/chunks.pdf"
+  touch(file)
+  local dir = doc_dir(file)
+  local old, fresh = dir .. "/chunk-180-1-1-1-1.png", dir .. "/chunk-180-1-1-1-2.png"
+  write_bytes(old, 100)
+  write_bytes(fresh, 100)
+  local now = os.time()
+  vim.uv.fs_utime(old, now - 2 * 86400, now - 2 * 86400)
+  local report = (wait_for(cache.prune))[1]
+  eq(0, vim.fn.filereadable(old))
+  eq(1, vim.fn.filereadable(fresh))
+  eq(1, report.files)
+end)
+
 test("prune deletes the least recently used documents above the size limit", function()
   vim.fn.delete(cache.root(), "rf")
   local cfg = require("docview").config.cache
