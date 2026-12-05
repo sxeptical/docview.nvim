@@ -65,6 +65,15 @@ local function exists(path)
   return uv.fs_stat(path) ~= nil
 end
 
+-- A directory that is guaranteed to be empty, even if a previous run left a file there.
+local function fresh_dir(path)
+  vim.fn.delete(path, "rf")
+  if not pcall(vim.fn.mkdir, path, "p") or vim.fn.isdirectory(path) ~= 1 then
+    vim.fn.delete(path, "rf")
+    vim.fn.mkdir(path, "p")
+  end
+end
+
 local function size_mb(path)
   local st = uv.fs_stat(path)
   return st and st.size / (1024 * 1024) or 0
@@ -272,8 +281,7 @@ end
 -- source file and page renders, plus stale folders a cleanup has to look at and delete.
 local function fill_cache(docs, stale)
   local cache = require("docview.cache").root()
-  vim.fn.delete(cache, "rf")
-  vim.fn.mkdir(cache, "p")
+  fresh_dir(cache)
   local src = input_dir .. "/cache-src"
   vim.fn.mkdir(src, "p")
   local payload = ("docview cache benchmark payload, page after page.\n"):rep(24)
@@ -438,7 +446,7 @@ bench({
 if have_zip then
   bench({
     name = "ooxml docx (unzip+parse)",
-    note = ("%0.1f MB .docx, %0.1f MB XML"):format(size_mb(docx), docx_xml_size / (1024 * 1024)),
+    note = ("%0.2f MB .docx, %0.1f MB XML"):format(size_mb(docx), docx_xml_size / (1024 * 1024)),
     fn = function()
       local text, err = ooxml.docx(docx)
       if not text then
@@ -653,7 +661,7 @@ io.write(("  root:   %s\n"):format(root))
 io.write(("  input:  %s\n"):format(input_dir))
 io.write(("  runs:   %d (warmup %d); times in ms\n"):format(RUNS, WARMUP))
 io.write(("  inputs: markdown %d lines, %d bytes; pdf text %d pages, %0.1f MB; "
-  .. "csv %d lines; docx %0.1f MB\n"):format(#markdown_lines, #table.concat(markdown_lines, "\n") + #markdown_lines,
+  .. "csv %d lines; docx %0.2f MB\n"):format(#markdown_lines, #table.concat(markdown_lines, "\n") + #markdown_lines,
   count(pdf_text, "\f") + 1, #pdf_text / (1024 * 1024), #csv_lines, size_mb(docx)))
 io.write("\n")
 io.write(("%-34s %10s %10s %8s  %s\n"):format("benchmark", "median", "min", "sd", "note"))
