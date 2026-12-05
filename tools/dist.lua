@@ -1052,6 +1052,66 @@ local function needs_separator(out, prev, next)
     or pair[2].raw ~= next.raw
 end
 
+local function emit_tokens(tokens, plan, rename)
+  local prelude = alias_prelude(plan)
+  local parts = {}
+  local prev
+  local function push(t)
+    if prev and needs_separator(table.concat(parts), prev, t) then
+      parts[#parts + 1] = " "
+    end
+    parts[#parts + 1] = t.raw
+    prev = t
+  end
+  for _, t in ipairs(prelude) do
+    push(t)
+  end
+  local body = {}
+  local at = 1
+  while at <= #tokens do
+    local c = best_alias(plan, tokens, at)
+    if c then
+      local t = { kind = "name", raw = c.name }
+      push(t)
+      body[#body + 1] = { kind = t.kind, raw = t.raw, alias = c }
+      at = at + c.ntok
+    else
+      local t = tokens[at]
+      local et = { kind = t.kind, raw = rename and emitted(t) or t.raw }
+      push(et)
+      body[#body + 1] = { kind = et.kind, raw = et.raw }
+      at = at + 1
+    end
+  end
+  return table.concat(parts), body, prelude
+end
+
+local function strip_dump(name, code)
+  local chunk, err = (loadstring or load)(code, "@" .. name)
+  if not chunk then
+    return nil, err
+  end
+  local ok, dump = pcall(string.dump, chunk, true)
+  return ok and dump or nil, ok and nil or dump
+end
+
+--- Independent check: stripping bytecode removes local names and line numbers, so equal
+--- semantics give equal bytes. This is what catches a rename that the token mapping cannot.
+local function verify_bytecode(name, src, out)
+  local a, err = strip_dump(name, src)
+  if not a then
+    error(("%s: the source does not compile: %s"):format(name, err), 0)
+  end
+  local b
+  b, err = strip_dump(name, out)
+  if not b then
+    error(("%s: the minified file does not compile: %s"):format(name, err), 0)
+  end
+  if a ~= b then
+    error(("%s: stripped bytecode differs from the source"):format(name), 0)
+  end
+end
+
 local function minify_source(name, src)
   local orig = code_tokens(tokenize(src, { name = name }))
   local chunk, err = (loadstring or load)(src, "@" .. name)
@@ -1069,39 +1129,13 @@ local function minify_source(name, src)
     skipped = what
   end
 
-  local plan = rename and alias_plan(name, orig, bindings, free) or { list = {} }
-  local prelude = alias_prelude(plan)
+  -- First the stage that only removes comments/whitespace and renames locals, and check
+  -- it against the source by bytecode. Then add aliases, checked by token expansion.
+  local plain = emit_tokens(orig, { list = {} }, rename)
+  verify_bytecode(name, src, plain)
 
-  local parts = {}
-  local prev
-  local function push(t)
-    if prev and needs_separator(table.concat(parts), prev, t) then
-      parts[#parts + 1] = " "
-    end
-    parts[#parts + 1] = t.raw
-    prev = t
-  end
-  for _, t in ipairs(prelude) do
-    push(t)
-  end
-  local body = {}
-  local at = 1
-  while at <= #orig do
-    local c = best_alias(plan, orig, at)
-    if c then
-      local t = { kind = "name", raw = c.name }
-      push(t)
-      body[#body + 1] = { kind = t.kind, raw = t.raw, alias = c }
-      at = at + c.ntok
-    else
-      local t = orig[at]
-      local et = { kind = t.kind, raw = rename and emitted(t) or t.raw }
-      push(et)
-      body[#body + 1] = { kind = et.kind, raw = et.raw }
-      at = at + 1
-    end
-  end
-  local out = table.concat(parts)
+  local plan = rename and alias_plan(name, orig, bindings, free) or { list = {} }
+  local out, body, prelude = emit_tokens(orig, plan, rename)
 
   chunk, err = (loadstring or load)(out, "@" .. name)
   if not chunk then
@@ -1431,11 +1465,24 @@ local function selftest()
       io.write(("alias runtime: table alias did not see the replacement\n"))
     end
   end
+  -- The bytecode check must catch the reviewer's sabotaged rename.
+  local bytecode_cases = 0
+  local good_src = "local x = 1 local y = 2 return x - y"
+  bytecode_cases = bytecode_cases + 1
+  if pcall(verify_bytecode, "sabotage", good_src, "local a = 1 local a = 2 return a - a") then
+    failures = failures + 1
+    io.write("bytecode: the bad rename was not caught\n")
+  end
+  bytecode_cases = bytecode_cases + 1
+  if not pcall(verify_bytecode, "sabotage-good", good_src, "local a = 1 local b = 2 return a - b") then
+    failures = failures + 1
+    io.write("bytecode: a correct rename was rejected\n")
+  end
   if failures > 0 then
     error(("%d selftest(s) failed"):format(failures), 0)
   end
-  io.write(("%d minify, %d rename and %d alias cases pass\n"):format(
-    #selftest_cases - 1, #rename_cases, alias_cases))
+  io.write(("%d minify, %d rename, %d alias and %d bytecode cases pass\n"):format(
+    #selftest_cases - 1, #rename_cases, alias_cases, bytecode_cases))
 end
 
 if _G.arg and (_G.arg[1] == "--selftest" or _G.arg[1] == "-selftest") then

@@ -6,12 +6,13 @@ NVIM ?= nvim
 test:
 	$(NVIM) --headless -u NONE -l tests/run.lua $(FILES)
 
-# Build the minified release in dist/.
+# Build the minified release in dist/ (the selftest runs first).
 dist:
+	$(NVIM) -l tools/dist.lua --selftest
 	$(NVIM) -l tools/dist.lua
 
 # Run the tests against dist/ instead of the repository.
-test-dist:
+test-dist: dist
 	DOCVIEW_ROOT=dist $(NVIM) --headless -u NONE -l tests/run.lua $(FILES)
 
 # Fails on duplicate or broken tags in doc/docview.txt.

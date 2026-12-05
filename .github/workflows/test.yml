@@ -25,6 +25,6 @@ jobs:
       - name: Run tests
         run: make test
       - name: Build and test the minified release
-        run: make dist test-dist
+        run: make test-dist
       - name: Check the help file
         run: make helptags
