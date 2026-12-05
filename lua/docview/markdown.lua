@@ -8,8 +8,21 @@ local M = {}
 
 local BORDER = "DocviewBorder"
 
+-- Bytes at which M.inline has something to do; a string without them is plain text.
+local INLINE = "[\\`*_~%[!<&\n$]"
+
+local width_cache, width_cached = {}, 0
+
 local function width(s)
-  return s:find("[\128-\255\t]") and vim.fn.strdisplaywidth(s) or #s
+  local w = width_cache[s]
+  if w ~= nil then
+    return w
+  end
+  w = s:find("[\128-\255\t]") and vim.fn.strdisplaywidth(s) or #s
+  if #s <= 32 and width_cached < 8192 then
+    width_cache[s], width_cached = w, width_cached + 1
+  end
+  return w
 end
 M.width = width
 
@@ -112,7 +125,15 @@ function M.inline(src, opts)
   end
   -- The tokens of `src:sub(s, e)`, within a link.
   local function nested(s, e, hl, url)
-    for _, tok in ipairs(M.inline(src:sub(s, e), opts)) do
+    if s > e then
+      return
+    end
+    local text = src:sub(s, e)
+    if not text:find(INLINE) then
+      toks[#toks + 1] = { s = s, e = e, text = text, hl = hl and { hl } or {}, url = url }
+      return
+    end
+    for _, tok in ipairs(M.inline(text, opts)) do
       tok.s, tok.e, tok.url = tok.s + s - 1, tok.e + s - 1, url or tok.url
       tok.hl[#tok.hl + 1] = hl
       toks[#toks + 1] = tok
@@ -169,9 +190,18 @@ function M.inline(src, opts)
     end
   end
 
-  local pos = 1
-  while pos <= #src do
-    local at = src:find("[\\`*_~%[!<&\n$]", pos) or #src + 1
+  local pos, nsrc = 1, #src
+  while pos <= nsrc do
+    -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
+    local at = pos
+    while at <= nsrc do
+      local b = src:byte(at)
+      if b == 92 or b == 96 or b == 42 or b == 95 or b == 126 or b == 91 or b == 33 or b == 60 or b == 38
+        or b == 10 or b == 36 then
+        break
+      end
+      at = at + 1
+    end
     push(pos, at - 1)
     pos = at
     local c = src:sub(pos, pos)
@@ -343,6 +373,12 @@ function M.inline(src, opts)
 end
 
 local function segments(src, opts, hl)
+  if src == "" then
+    return {}
+  end
+  if not src:find(INLINE) then
+    return { { src, hl = hl and { hl } } }
+  end
   local segs = {}
   for _, tok in ipairs(M.inline(src, opts)) do
     if tok.text ~= "" then
@@ -375,74 +411,172 @@ end
 
 -- Breaks segments into rows at most `max` wide, at spaces and between wide (CJK)
 -- characters; a longer word is cut. Also returns the widest piece that can't be broken.
+local char_widths = {}
+
+-- The width of one UTF-8 character, which many documents repeat over and over.
+local function char_width(char)
+  local w = char_widths[char]
+  if w == nil then
+    w = width(char)
+    if #char_widths > 4096 then
+      char_widths = {}
+    end
+    char_widths[char] = w
+  end
+  return w
+end
+
 local function wrap(segs, max, src)
   local rows, row, used = {}, { src = src }, 0
-  local word, word_width, space, longest = {}, 0, nil, 0
+  -- The pieces of the word being assembled, as parallel lists so plain words don't allocate.
+  local word, word_like, word_w, word_n, word_width = {}, {}, {}, 0, 0
+  local space, space_at, longest = nil, nil, 0
 
   local function newline()
     rows[#rows + 1] = row
     row, used = { src = src }, 0
   end
   local function flush()
-    if #word == 0 then
+    if word_n == 0 then
       return
     end
-    longest = math.max(longest, word_width)
-    local gap = space and used > 0 and width(space[1]) or 0
+    if word_width > longest then
+      longest = word_width
+    end
+    local gap = space and used > 0 and (space == " " and 1 or width(space)) or 0
     if used > 0 and used + gap + word_width > max then
       newline()
       gap = 0
     end
     if gap > 0 then
-      add(row, space[1], space[2])
+      local last = row[#row]
+      if last and last.like == space_at then
+        last[1] = last[1] .. space
+      else
+        row[#row + 1] = { space, hl = space_at.hl, url = space_at.url, like = space_at }
+      end
       used = used + gap
     end
-    for _, piece in ipairs(word) do
-      local text, like, w = piece[1], piece[2], width(piece[1])
+    for k = 1, word_n do
+      local text, like, w = word[k], word_like[k], word_w[k]
       if used + w <= max then
-        add(row, text, like)
+        local last = row[#row]
+        if last and last.like == like then
+          last[1] = last[1] .. text
+        else
+          row[#row + 1] = { text, hl = like.hl, url = like.url, like = like }
+        end
         used = used + w
       else
-        for _, char in ipairs(vim.fn.split(text, "\\zs")) do
-          local cw = width(char)
+        -- A word too long for the line: cut it between characters.
+        local i, n = 1, #text
+        while i <= n do
+          local b = text:byte(i)
+          local len = 1
+          if b >= 0xC0 and b < 0xE0 then
+            len = 2
+          elseif b >= 0xE0 and b < 0xF0 then
+            len = 3
+          elseif b >= 0xF0 then
+            len = 4
+          end
+          if i + len - 1 > n then
+            len = 1
+          end
+          local char = text:sub(i, i + len - 1)
+          local cw = char_width(char)
           if used > 0 and used + cw > max then
             newline()
           end
           add(row, char, like)
           used = used + cw
+          i = i + len
         end
       end
     end
-    word, word_width, space = {}, 0, nil
+    word_n, word_width, space, space_at = 0, 0, nil, nil
   end
 
   for _, seg in ipairs(segs) do
-    local text = seg[1]:gsub("\t", "    ")
-    local pos = 1
-    while pos <= #text do
-      local nl = text:sub(pos, pos) == "\n"
-      local blank = text:match("^ +", pos)
-      if nl then
+    local text = seg[1]
+    if text:find("\t", 1, true) then
+      text = (text:gsub("\t", "    "))
+    end
+    local n, pos = #text, 1
+    while pos <= n do
+      local b = text:byte(pos)
+      if b == 10 then
         flush()
         newline()
-        space, pos = nil, pos + 1
-      elseif blank then
+        space, space_at, pos = nil, nil, pos + 1
+      elseif b == 32 then
         flush()
-        space, pos = space or { blank, seg }, pos + #blank
+        local e = pos + 1
+        while e <= n and text:byte(e) == 32 do
+          e = e + 1
+        end
+        if not space then
+          space, space_at = e - pos == 1 and " " or text:sub(pos, e - 1), seg
+        end
+        pos = e
       else
-        local run = text:match("^[^ \n]+", pos)
-        pos = pos + #run
-        if run:find("[\227-\237\240]") then
+        -- The run up to the next space or newline, and what it holds.
+        local start, at, nonascii, wide = pos, pos, false, false
+        while at <= n do
+          local c = text:byte(at)
+          if c == 32 or c == 10 then
+            break
+          end
+          if c >= 128 then
+            nonascii = true
+            if (c >= 227 and c <= 237) or c == 240 then
+              wide = true
+            end
+          end
+          at = at + 1
+        end
+        local run = text:sub(start, at - 1)
+        pos = at
+        if not nonascii then
+          local rw = #run
+          word_n = word_n + 1
+          word[word_n], word_like[word_n], word_w[word_n] = run, seg, rw
+          word_width = word_width + rw
+        elseif wide then
           -- May hold wide characters, which can be broken between.
-          for _, char in ipairs(vim.fn.split(run, "\\zs")) do
-            local cw = width(char)
-            if cw > 1 and not char:match("^\227\128[\129\130]") and not char:match("^\239\188") then
+          local i, rn = 1, #run
+          while i <= rn do
+            local c = run:byte(i)
+            local len = 1
+            if c >= 0xC0 and c < 0xE0 then
+              len = 2
+            elseif c >= 0xE0 and c < 0xF0 then
+              len = 3
+            elseif c >= 0xF0 then
+              len = 4
+            end
+            if i + len - 1 > rn then
+              len = 1
+            end
+            local char = run:sub(i, i + len - 1)
+            local cw = char_width(char)
+            local b2, b3 = run:byte(i + 1), run:byte(i + 2)
+            -- Closing punctuation stays with the text before it.
+            local no_break = (c == 0xE3 and b2 == 0x80 and (b3 == 0x81 or b3 == 0x82))
+              or (c == 0xEF and b2 == 0xBC)
+            if cw > 1 and not no_break then
               flush()
             end
-            word[#word + 1], word_width = { char, seg }, word_width + cw
+            word_n = word_n + 1
+            word[word_n], word_like[word_n], word_w[word_n] = char, seg, cw
+            word_width = word_width + cw
+            i = i + len
           end
         else
-          word[#word + 1], word_width = { run, seg }, word_width + width(run)
+          local rw = width(run)
+          word_n = word_n + 1
+          word[word_n], word_like[word_n], word_w[word_n] = run, seg, rw
+          word_width = word_width + rw
         end
       end
     end
@@ -510,7 +644,8 @@ end
 --- when there is none. Rows of pipes without a separator (the built-in Word reader's
 --- tables) count when both ends are pipes.
 function M.pipe_table(lines, first)
-  if #M.pipes(lines[first]) == 0 then
+  local line = lines[first]
+  if not line:find("|", 1, true) or #M.pipes(line) == 0 then
     return
   end
   local header = lines[first + 1] ~= nil and M.is_separator(lines[first + 1])
@@ -674,16 +809,22 @@ local function draw_table(rows, aligns, head, max, srcs)
   for _, cells in ipairs(rows) do
     n = math.max(n, #cells)
   end
-  local natural, words = {}, {}
+  local natural, words, measured = {}, {}, {}
   for c = 1, n do
     natural[c], words[c] = 1, 1
-    for _, cells in ipairs(rows) do
+  end
+  for r, cells in ipairs(rows) do
+    measured[r] = {}
+    for c = 1, n do
       if cells[c] then
         local content, longest = cells[c](math.huge)
         words[c] = math.max(words[c], longest or 0)
+        local widest = 1
         for _, row in ipairs(content) do
-          natural[c] = math.max(natural[c], row_width(row))
+          widest = math.max(widest, row_width(row))
         end
+        natural[c] = math.max(natural[c], widest)
+        measured[r][c] = { content, widest }
       end
     end
   end
@@ -702,7 +843,12 @@ local function draw_table(rows, aligns, head, max, srcs)
   for r, cells in ipairs(rows) do
     local height, contents = 1, {}
     for c = 1, n do
-      contents[c] = cells[c] and cells[c](widths[c]) or {}
+      local measured_cell = measured[r][c]
+      if cells[c] and not (measured_cell and widths[c] >= measured_cell[2]) then
+        contents[c] = cells[c](widths[c])
+      else
+        contents[c] = measured_cell and measured_cell[1] or {}
+      end
       height = math.max(height, #contents[c])
     end
     drawn[r] = { contents = contents, height = height }
@@ -1120,21 +1266,49 @@ function M.render(lines, opts)
   local rows = blocks(lines, 0, max, { prose = math.min(max, 100), reflow = opts.reflow })
   local out, marks, src, headings = {}, {}, {}, {}
   for r, row in ipairs(rows) do
-    local parts, col = {}, 0
-    for _, seg in ipairs(row) do
-      local last = col + #seg[1]
-      if last > col then
-        for k, hl in ipairs(seg.hl or {}) do
-          marks[#marks + 1] = { r - 1, col, last, hl = hl, priority = 100 + k }
+    local text
+    if #row == 1 and row[1] then
+      -- A line of one piece, which is most of them: no table.concat.
+      local seg = row[1]
+      text = seg[1]
+      if #text > 0 then
+        local hl = seg.hl
+        if hl then
+          for k = 1, #hl do
+            marks[#marks + 1] = { r - 1, 0, #text, hl = hl[k], priority = 100 + k }
+          end
         end
         if seg.url and seg.url:match("^%a[%w+.-]+:") then
-          marks[#marks + 1] = { r - 1, col, last, url = seg.url, priority = 100 }
+          marks[#marks + 1] = { r - 1, 0, #text, url = seg.url, priority = 100 }
         end
       end
-      parts[#parts + 1], col = seg[1], last
+    else
+      local parts, col = {}, 0
+      for _, seg in ipairs(row) do
+        local last = col + #seg[1]
+        if last > col then
+          local hl = seg.hl
+          if hl then
+            for k = 1, #hl do
+              marks[#marks + 1] = { r - 1, col, last, hl = hl[k], priority = 100 + k }
+            end
+          end
+          if seg.url and seg.url:match("^%a[%w+.-]+:") then
+            marks[#marks + 1] = { r - 1, col, last, url = seg.url, priority = 100 }
+          end
+        end
+        parts[#parts + 1], col = seg[1], last
+      end
+      text = table.concat(parts)
     end
-    local text = table.concat(parts)
-    out[r] = text:gsub("%s+$", "")
+    local len = #text
+    if len > 0 then
+      local b = text:byte(len)
+      if b == 32 or (b >= 9 and b <= 13) then
+        text = (text:gsub("%s+$", ""))
+      end
+    end
+    out[r] = text
     src[r], headings[r] = row.src or 1, row.heading or false
   end
   -- Trailing spaces are gone, so highlights can't reach into them.
