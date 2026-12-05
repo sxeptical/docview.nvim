@@ -639,6 +639,10 @@ function M.toggle()
     if style.editing(buf) then
       return style.stop(buf)
     end
+    -- Styling is off for Markdown files: the setting turns it off for all, including this.
+    if not (M.config.style_markdown and M.config.markdown_files) then
+      return
+    end
     return style.edit(buf, true)
   end
   local state = viewer_state("switch views")

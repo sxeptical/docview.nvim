@@ -42,6 +42,27 @@ test("toggle keeps the view and the position when pages can't be shown", functio
   truthy(seen[1].msg:find("page view unavailable", 1, true), seen[1].msg)
 end)
 
+test("toggle leaves Markdown files alone when Markdown styling is off", function()
+  local old_markdown, old_style = docview.config.markdown_files, docview.config.style_markdown
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# Title", "", "text" })
+  vim.bo[buf].filetype = "markdown"
+  local style = require("docview.style")
+  local ok, err = pcall(function()
+    for _, config in ipairs({ "markdown_files", "style_markdown" }) do
+      docview.config.markdown_files, docview.config.style_markdown = old_markdown, old_style
+      docview.config[config] = false
+      docview.toggle()
+      eq(false, style.editing(buf), config .. " = false")
+    end
+  end)
+  docview.config.markdown_files, docview.config.style_markdown = old_markdown, old_style
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 test("renders documents whose extension is in mixed case", function()
   local dir = tempdir()
   local file = dir .. "/Report.DocX"
