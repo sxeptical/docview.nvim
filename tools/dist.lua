@@ -1224,8 +1224,7 @@ local function build()
   end
   io.write(("%7d  dist/lua + dist/plugin (target %d)\n"):format(total, target))
   if total > target then
-    io.write(("WARNING: dist/lua + dist/plugin is %d bytes, %d over the target\n"):format(
-      total, total - target))
+    error(("dist/lua + dist/plugin is %d bytes, %d over the target"):format(total, total - target), 0)
   end
 end
 
