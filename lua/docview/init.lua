@@ -465,6 +465,8 @@ local function show_text(buf, path, note, on_done)
     end
   end
   if vim.fn.filereadable(path) == 0 then
+    -- A conversion started earlier must not fill the buffer after this.
+    text_jobs[buf] = nil
     return finish({ "docview: cannot read " .. path }, "text")
   end
 

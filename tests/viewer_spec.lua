@@ -97,6 +97,32 @@ test("a converter killed by a signal is a failure, not partial text", function()
   end
 end)
 
+test("a late conversion does not replace an unreadable document's message", function()
+  local dir = tempdir()
+  local file = dir .. "/gone.pdf"
+  vim.fn.writefile({ "x" }, file)
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  local pending, old = nil, docview.convert_async
+  docview.convert_async = function(_, _, cb)
+    pending = cb
+  end
+  local ok, err = pcall(function()
+    docview.render(buf, file, "text")
+    vim.fn.delete(file)
+    docview.render(buf, file, "text")
+    local wanted = { "docview: cannot read " .. file }
+    eq(wanted, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+    -- The conversion started before the file was deleted finishes late.
+    pending("TEXT OF THE OLD DOCUMENT", { name = "stub", ft = "text" })
+    eq(wanted, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  end)
+  docview.convert_async = old
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 test("text_lines turns a failure into advice", function()
   local lines, ft = docview.text_lines("/x/doc.pptx", "pptx", nil, { "built-in: failed" })
   eq("text", ft)
