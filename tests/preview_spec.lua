@@ -136,3 +136,121 @@ test("an error from another searcher is not swallowed", function()
   end
 end)
 
+local function marks()
+  return debug.getregistry().docview_preview_watchers or {}
+end
+
+local function watcher_count()
+  local n, mark = 0, marks()
+  for _, candidate in ipairs(searchers()) do
+    if mark[candidate] then
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- Loads the picker previewer from a stub, which lets any watcher hook it and remove
+-- itself, then puts the registry back as it was.
+local function hook_with_stub()
+  local loaded, preloaded = package.loaded[target], package.preload[target]
+  local stub = { file = function() end }
+  package.loaded[target] = nil
+  package.preload[target] = function()
+    return stub
+  end
+  local ok, err = pcall(require, target)
+  package.preload[target], package.loaded[target] = preloaded, loaded
+  if not ok then
+    error(err, 0)
+  end
+  return stub
+end
+
+test("the preview watcher removes itself after the picker loads", function()
+  hook_with_stub()
+  eq(0, watcher_count())
+  docview.register()
+  eq(1, watcher_count())
+  local with = #searchers()
+  local stub = { file = function() end }
+  package.loaded[target] = nil
+  package.preload[target] = function()
+    return stub
+  end
+  local ok, err = pcall(function()
+    eq(stub, require(target))
+    eq(true, stub._docview)
+    eq(0, watcher_count())
+  end)
+  package.preload[target], package.loaded[target] = nil, nil
+  if not ok then
+    error(err, 0)
+  end
+  eq(with - 1, #searchers())
+end)
+
+test("a searcher inserted in front does not make the watcher recurse", function()
+  hook_with_stub()
+  docview.register()
+  local list = searchers()
+  local foreign = function() end
+  table.insert(list, 1, foreign)
+  local stub = { file = function() end }
+  package.loaded[target] = nil
+  package.preload[target] = function()
+    return stub
+  end
+  local started = (vim.uv or vim.loop).hrtime()
+  local ok, err = pcall(function()
+    eq(stub, require(target))
+    eq(true, stub._docview)
+    eq(0, watcher_count())
+  end)
+  local elapsed = ((vim.uv or vim.loop).hrtime() - started) / 1e6
+  for i = #list, 1, -1 do
+    if list[i] == foreign then
+      table.remove(list, i)
+    end
+  end
+  package.preload[target], package.loaded[target] = nil, nil
+  if not ok then
+    error(err, 0)
+  end
+  truthy(elapsed < 500, ("require took %.0f ms"):format(elapsed))
+end)
+
+test("a reloaded docview adds no second preview watcher", function()
+  hook_with_stub()
+  local docview = require("docview")
+  local saved = package.loaded["docview"]
+  docview.register()
+  eq(1, watcher_count())
+  -- A plugin reload clears package.loaded and starts the module over.
+  package.loaded["docview"] = nil
+  local fresh = require("docview")
+  fresh.register()
+  eq(1, watcher_count())
+  local started = (vim.uv or vim.loop).hrtime()
+  local ok = pcall(require, target)
+  local elapsed = ((vim.uv or vim.loop).hrtime() - started) / 1e6
+  eq(false, ok)
+  eq(1, watcher_count(), "a failed require keeps the watcher")
+  truthy(elapsed < 500, ("require took %.0f ms"):format(elapsed))
+  package.loaded["docview"] = saved
+  saved.register()
+  hook_with_stub()
+  eq(0, watcher_count())
+end)
+
+test("a missing picker fails with require's usual error", function()
+  hook_with_stub()
+  package.loaded[target] = nil
+  local _, baseline = pcall(require, target)
+  docview.register()
+  local ok, err = pcall(require, target)
+  eq(false, ok)
+  eq(baseline, err)
+  hook_with_stub()
+end)
+

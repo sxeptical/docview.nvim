@@ -126,30 +126,70 @@ setmetatable(M, {
 local group = vim.api.nvim_create_augroup("docview", { clear = true })
 
 -- The picker hook needs docview/preview.lua, and installing it means requiring
--- snacks.picker.preview, which is a failed search through 'runtimepath' at startup. Hook
--- it once snacks' picker previewer is loaded instead, before any preview can be drawn.
+-- snacks.picker.preview, which may be a failed search through 'runtimepath' at startup.
+-- Hook it once snacks' picker previewer is loaded instead, before any preview can be drawn.
 local function hook_preview()
   require("docview.preview").hook()
 end
 
-local watching
+-- Which searchers in package.loaders are ours. It outlives package.loaded, so a plugin
+-- reload (which starts this module over) does not add a second watcher.
+local function watchers()
+  local registry = debug.getregistry()
+  local mark = registry.docview_preview_watchers
+  if not mark then
+    mark = setmetatable({}, { __mode = "k" })
+    registry.docview_preview_watchers = mark
+  end
+  return mark
+end
+
+local function searcher_list()
+  return package.searchers or package.loaders
+end
+
+local function remove_watchers()
+  local list, mark = searcher_list(), watchers()
+  for i = #list, 1, -1 do
+    if mark[list[i]] then
+      mark[list[i]] = nil
+      table.remove(list, i)
+    end
+  end
+end
 
 local function watch_snacks()
   if package.loaded["snacks.picker.preview"] then
+    remove_watchers()
     return hook_preview()
   end
-  if watching then
-    return
+  local mark, list = watchers(), searcher_list()
+  for _, candidate in ipairs(list) do
+    if mark[candidate] then
+      return
+    end
   end
-  watching = true
-  local searchers = package.searchers or package.loaders
-  local function searcher(name)
+  local searcher
+  searcher = function(name)
     if name ~= "snacks.picker.preview" then
       return
     end
-    for i = 2, #searchers do
+    -- Our place may have moved (a plugin prepended its own searcher), and only the
+    -- searchers after this one have not been tried by require yet.
+    local current = searcher_list()
+    local at
+    for i = 1, #current do
+      if current[i] == searcher then
+        at = i
+        break
+      end
+    end
+    if not at then
+      return
+    end
+    for i = at + 1, #current do
       -- Errors from another searcher must reach require as they would without us.
-      local loader, extra = searchers[i](name)
+      local loader, extra = current[i](name)
       if type(loader) == "function" then
         return function(modname)
           local mod = loader(modname, extra)
@@ -159,12 +199,14 @@ local function watch_snacks()
             package.loaded[modname] = true
           end
           hook_preview()
+          remove_watchers()
           return package.loaded[modname]
         end
       end
     end
   end
-  table.insert(searchers, 1, searcher)
+  mark[searcher] = true
+  table.insert(list, 1, searcher)
 end
 
 -- The bundled zip plugin also opens .docx/.xlsx/.pptx/.odt with BufReadCmd and would append
