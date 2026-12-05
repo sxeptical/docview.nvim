@@ -268,7 +268,7 @@ local function needs_separator(out, prev, next)
 end
 
 local keywords = {}
-for word in ("and break do else elseif end false for function goto if in local nil not or "
+for word in ("and break do else elseif end false for function if in local nil not or "
   .. "repeat return then true until while"):gmatch("%S+") do
   keywords[word] = true
 end
@@ -691,7 +691,7 @@ local function bind_scopes(tokens, name)
       end
     elseif r == "break" then
       advance()
-    elseif r == "goto" then
+    elseif r == "goto" and is_name(cur(1)) then
       advance()
       if not is_name(cur()) then
         fail("expected a label")
@@ -1347,6 +1347,19 @@ local rename_cases = {
   "local a = string.rep('a', 2) local b = string.rep('b', 3) local c = string.rep('c', 4) local d = string.rep('d', 5) return a .. b .. c .. d",
 }
 
+-- LuaJIT allows goto as an ordinary name except where a goto statement starts.
+local goto_cases = {
+  "local goto = 1 return goto",
+  "local t = { goto = 1 } return t.goto",
+  "local t = {} t.goto = 2 return t.goto",
+  "local function goto(goto) return goto end return goto(3)",
+  "local function f() ::goto:: goto goto end",
+  "::goto:: goto goto",
+  "goto = 1 return goto",
+  "return goto",
+  "goto(1)",
+}
+
 local function pack(...)
   return { n = select("#", ...), ... }
 end
@@ -1415,6 +1428,16 @@ local function selftest()
       end
     end
   end
+  for i, src in ipairs(goto_cases) do
+    local ok, out = pcall(minify_source, "goto-" .. i, src)
+    if not ok then
+      failures = failures + 1
+      io.write(("goto %d: %s\n"):format(i, out))
+    elseif not (loadstring or load)(out, "@goto-" .. i) then
+      failures = failures + 1
+      io.write(("goto %d: output does not compile\n  in:  %s\n  out: %s\n"):format(i, src, out))
+    end
+  end
   -- No function may be captured; only tables are aliased.
   local alias_cases = 0
   for _, path in ipairs(alias_function_paths) do
@@ -1481,8 +1504,8 @@ local function selftest()
   if failures > 0 then
     error(("%d selftest(s) failed"):format(failures), 0)
   end
-  io.write(("%d minify, %d rename, %d alias and %d bytecode cases pass\n"):format(
-    #selftest_cases - 1, #rename_cases, alias_cases, bytecode_cases))
+  io.write(("%d minify, %d rename, %d goto, %d alias and %d bytecode cases pass\n"):format(
+    #selftest_cases - 1, #rename_cases, #goto_cases, alias_cases, bytecode_cases))
 end
 
 if _G.arg and (_G.arg[1] == "--selftest" or _G.arg[1] == "-selftest") then
