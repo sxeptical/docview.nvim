@@ -175,3 +175,149 @@ test("prompts go before commands, not comments, output or scripts", function()
   eq({ 0 }, prompts('git commit -m "it\'s done"'))
   eq(nil, prompts("print(1)", "python"))
 end)
+
+-- Rendering this fixture must not change while the layout code is made faster.
+test("markdown layout of a medium document", function()
+  local lines = {
+    "# Overview of *markup* and `code`",
+    "",
+    "Intro paragraph with **bold**, *italic*, ***both***, ~~gone~~, a [link](https://example.com/a_(b) \"t (x)\") and an image ![alt `x`](p.png).",
+    "",
+    "## Lists",
+    "",
+    "- first item with [ref](https://example.com)",
+    "  - nested item 日本語 and 東京",
+    "    - deeper item",
+    "",
+    "1. ordered one",
+    "2. ordered two",
+    "",
+    "> quoted **text** with `code`",
+    ">",
+    "> second line",
+    "",
+    "```lua",
+    "local x = 1 -- comment",
+    "print(\"日本語\")",
+    "```",
+    "",
+    "| Name | Value | Notes |",
+    "|:-----|------:|:-----:|",
+    "| apples | 12.50 | **fresh** |",
+    "| 北京 | 3 | a \\| b |",
+    "",
+    "+------+-------+",
+    "| A    | B     |",
+    "+======+=======+",
+    "| 1    | two   |",
+    "|      | three |",
+    "+------+-------+",
+    "",
+    "[^1]: A footnote with `code`.",
+    "",
+    "Setext heading",
+    "--------------",
+    "",
+    "Final paragraph with CJK 日本語 and a long word xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.",
+  }
+  local function rendered(opts)
+    return table.concat(markdown.render(lines, opts), "\n")
+  end
+  local wide = [==[
+Overview of markup and code
+━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Intro paragraph with bold, italic, both, gone, a link and an
+image [image: alt x].
+
+Lists
+─────
+
+• first item with ref
+  ◦ nested item 日本語 and 東京
+    ▪ deeper item
+
+1. ordered one
+2. ordered two
+
+▌ quoted text with code
+▌
+▌ second line
+
+local x = 1 -- comment
+print("日本語")
+
+╭────────┬───────┬───────╮
+│ Name   │ Value │ Notes │
+├────────┼───────┼───────┤
+│ apples │ 12.50 │ fresh │
+│ 北京   │     3 │ a | b │
+╰────────┴───────┴───────╯
+
+╭───┬───────────╮
+│ A │ B         │
+├───┼───────────┤
+│ 1 │ two three │
+╰───┴───────────╯
+
+[1] A footnote with code.
+
+Setext heading
+──────────────
+
+Final paragraph with CJK 日本語 and a long word
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.
+]==]
+  local narrow = [==[
+Overview of markup and code
+━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Intro paragraph with bold,
+italic, both, gone, a link and
+an image [image: alt x].
+
+Lists
+─────
+
+• first item with ref
+  ◦ nested item 日本語 and 東
+    京
+    ▪ deeper item
+
+1. ordered one
+2. ordered two
+
+▌ quoted text with code
+▌
+▌ second line
+
+local x = 1 -- comment
+print("日本語")
+
+╭────────┬───────┬───────╮
+│ Name   │ Value │ Notes │
+├────────┼───────┼───────┤
+│ apples │ 12.50 │ fresh │
+│ 北京   │     3 │ a | b │
+╰────────┴───────┴───────╯
+
+╭───┬───────╮
+│ A │ B     │
+╞═══╪═══════╡
+│ 1 │ two   │
+│   │ three │
+╰───┴───────╯
+
+[1] A footnote with code.
+
+Setext heading
+──────────────
+
+Final paragraph with CJK 日本
+語 and a long word
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxx.
+]==]
+  eq(wide, rendered({ width = 60, reflow = true }) .. "\n")
+  eq(narrow, rendered({ width = 30, reflow = false }) .. "\n")
+end)
