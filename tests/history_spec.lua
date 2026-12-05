@@ -35,6 +35,11 @@ test("same_content compares files piece by piece", function()
   eq(true, history.same_content(write(dir .. "/e", ""), write(dir .. "/f", "")))
 end)
 
+test("label says one day, not one days", function()
+  eq("1 day ago", (select(2, history.label(os.time() - 90000))))
+  eq("2 days ago", (select(2, history.label(os.time() - 172800 - 60))))
+end)
+
 test("backup keeps a version once and adds one after a change", function()
   local doc = write(tempdir() .. "/report.docx", "one")
   local first = truthy(history.backup(doc))

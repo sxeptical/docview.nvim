@@ -143,7 +143,8 @@ function M.label(time)
   elseif d < 86400 then
     ago = ("%d h ago"):format(d / 3600)
   else
-    ago = ("%d days ago"):format(d / 86400)
+    local days = math.floor(d / 86400)
+    ago = ("%d day%s ago"):format(days, days == 1 and "" or "s")
   end
   return os.date("%a %d %b %Y, %H:%M:%S", time), ago
 end
