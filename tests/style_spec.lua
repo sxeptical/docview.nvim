@@ -1,5 +1,8 @@
 local docview = require("docview")
 local style = require("docview.style")
+local fixture_dir = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures"
+local golden = dofile(fixture_dir .. "/style_golden.lua")
+local canonical = dofile(fixture_dir .. "/style_canonical.lua")
 
 local function buffer(lines)
   local buf = vim.api.nvim_create_buf(true, false)
@@ -405,4 +408,14 @@ test("style_markdown = false leaves the Markdown as it is", function()
   eq({ "# A *title*" }, text(buf))
   eq("markdown", vim.bo[buf].filetype)
   eq({}, marks(buf))
+end)
+
+test("styling draws exactly what 7987b33 drew", function()
+  local lines = canonical.input()
+  for _, mode in ipairs({ "show", "edit" }) do
+    local got = canonical.capture(style, mode, lines)
+    for _, field in ipairs({ "lines", "cells", "line_hl", "virt_text", "virt_lines", "signs" }) do
+      eq(golden[mode][field], got[field], mode .. " " .. field)
+    end
+  end
 end)
