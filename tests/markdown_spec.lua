@@ -26,6 +26,11 @@ test("a closing parenthesis in a link title does not end the link", function()
   eq("a link here", shown('a [link](u "title \\" ) here") here'))
 end)
 
+test("a quote in a link address is not a title", function()
+  eq("a link here", shown("a [link](https://example.com/it's) here"))
+  eq("a link here", shown('a [link](<https://example.com/it"s>) here'))
+end)
+
 test("a run of markers can close one span and open the next", function()
   eq("ab", shown("**a***b*"))
   eq("ab", shown("***a**b*"))
