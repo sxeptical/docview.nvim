@@ -126,7 +126,7 @@ function M.docx(path)
     return text
   end
 
-  -- A leaner tokenizer than `tokens` below: it only builds the tag's name, and its text
+  -- A leaner tokenizer than `tokens` above: it only builds the tag's name, and its text
   -- or attributes when a branch needs them.
   local len = #xml
   local lt = xml:find("<", 1, true)
@@ -177,22 +177,7 @@ function M.docx(path)
     else
       local name_end = xml:find("[^%w:]", start) or len + 1
       local name = xml:sub(start, name_end - 1)
-      if name == "w:t" then
-        if not closing and not selfclose then
-          para[#para + 1] = xml:sub(gt + 1, (next_lt or len + 1) - 1)
-        end
-      elseif name == "w:r" then
-        -- handled above
-      elseif name == "w:p" then
-        if closing or selfclose then
-          if cell_depth > 0 then
-            para[#para + 1] = " "
-          else
-            lines[#lines + 1] = prefix .. end_paragraph()
-            lines[#lines + 1] = ""
-          end
-        end
-      elseif name == "w:tc" then
+      if name == "w:tc" then
         if selfclose then
           row[#row + 1] = ""
         else
