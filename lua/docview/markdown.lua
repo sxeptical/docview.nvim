@@ -356,7 +356,7 @@ function M.inline(src, opts)
       -- `low` and `high` are the first and last marker still there for a closer (which
       -- takes them from the left) and an opener (which takes them from the right).
       delims[#delims + 1] =
-        { c = c, n = #run, low = #toks + 1, high = #toks + #run, first = #toks + 1, open = open, close = close }
+        { c = c, n = #run, low = #toks + 1, high = #toks + #run, open = open, close = close }
       for i = pos, pos + #run - 1 do
         push(i, i)
       end
