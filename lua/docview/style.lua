@@ -11,6 +11,9 @@ local winopts = require("docview.winopts")
 
 local M = {}
 
+local set_extmark = vim.api.nvim_buf_set_extmark
+local strdisplaywidth = vim.fn.strdisplaywidth
+
 M.ns = vim.api.nvim_create_namespace("docview.style")
 
 local BORDER = "DocviewBorder"
@@ -262,8 +265,25 @@ vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
 -- The tokens of inline texts that have markup to hide; false for the others. Typing changes
 -- one line at a time, so nearly all are known already.
 local token_cache, cached = {}, 0
+-- The bytes M.inline() reacts to: a string without them is plain text.
+local function needs_inline(s)
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b == 92 or b == 96 or b == 42 or b == 95 or b == 126 or b == 91 or b == 60 or b == 38 then
+      return true
+    end
+  end
+  return false
+end
+local function lead_spaces(s)
+  local n = 0
+  while s:byte(n + 1) == 32 do
+    n = n + 1
+  end
+  return n
+end
 local function tokens(text, treesitter)
-  if not text:find("[\\`*_~%[<&]") then
+  if not needs_inline(text) then
     return false
   end
   local key = (treesitter and "t" or "s") .. text
@@ -377,31 +397,34 @@ function M.decorate(buf)
   local avail = text_width(buf)
   edit.width, edit.tables = avail, {}
 
+  local match = edit.match
   local function mark(lnum, col, opts)
-    if lnum == edit.match and (opts.conceal or opts.conceal_lines) then
+    if lnum == match and (opts.conceal or opts.conceal_lines) then
       return
     end
-    vim.api.nvim_buf_set_extmark(buf, M.ns, lnum - 1, col, opts)
+    set_extmark(buf, M.ns, lnum - 1, col, opts)
   end
   local fill_opts = { virt_text = { { "", BORDER } }, virt_text_pos = "inline" }
   local function fill(lnum, col, n, char)
     if n > 0 then
       fill_opts.virt_text[1][1] = char:rep(n)
-      mark(lnum, col, fill_opts)
+      set_extmark(buf, M.ns, lnum - 1, col, fill_opts)
     end
   end
   local conceal_opts = { priority = 200 }
   -- Shows bytes first–last of a line as `char`, or not at all.
   local function conceal(lnum, first, last, char, hl)
-    conceal_opts.end_col, conceal_opts.conceal, conceal_opts.hl_group = last, char or "", char and hl or nil
-    mark(lnum, first - 1, conceal_opts)
+    if lnum ~= match then
+      conceal_opts.end_col, conceal_opts.conceal, conceal_opts.hl_group = last, char or "", char and hl or nil
+      set_extmark(buf, M.ns, lnum - 1, first - 1, conceal_opts)
+    end
   end
   -- Colours bytes first–last without hiding them (a whole run of one highlight).
   local hl_opts = { priority = 200 }
   local function color(lnum, first, last, hl)
-    if lnum ~= edit.match then
+    if lnum ~= match then
       hl_opts.end_col, hl_opts.hl_group = last, hl
-      mark(lnum, first - 1, hl_opts)
+      set_extmark(buf, M.ns, lnum - 1, first - 1, hl_opts)
     end
   end
   local function inline(lnum, line, first, last)
@@ -662,7 +685,7 @@ function M.decorate(buf)
     if not lines[last] or last == first + 1 then
       return
     end
-    local indent = #lines[first]:match("^ *")
+    local indent = lead_spaces(lines[first])
     local language = lines[first]:match("^%s*[`~]+%s*{?%.?([%w_+#-]*)") or ""
     local code = vim.list_slice(lines, first + 1, last - 1)
     local prompts = markdown.prompts(code, language)
@@ -671,10 +694,11 @@ function M.decorate(buf)
     -- Boxes are as wide as each other unless their text needs more.
     local widths, box = {}, 72
     for k, line in ipairs(code) do
-      local from = math.min(indent, #line:match("^ *"))
+      local from = math.min(indent, lead_spaces(line))
       local before = indent + 2 + (prompts and 2 or 0)
       local typed = prompts and prompts[k] and prompts[k].typed or 0
-      widths[k] = before - indent + vim.fn.strdisplaywidth(line:sub(from + typed + 1), before)
+      local text = line:sub(from + typed + 1)
+      widths[k] = before - indent + (text:find("\t", 1, true) and strdisplaywidth(text, before) or markdown.width(text))
       box = math.max(box, widths[k] + 2)
     end
     box = math.max(4, math.min(box, avail - indent))
@@ -688,18 +712,29 @@ function M.decorate(buf)
         { ("─"):rep(dashes) .. right, BORDER },
       } }
     end
+    -- The same tables for every line of the block; only their text changes.
+    local plain = { { "", BORDER } }
+    local prompt = { { "", BORDER }, { "", "DocviewPrompt" } }
+    local plain_opts = { virt_text = plain, virt_text_pos = "inline", right_gravity = false }
+    local prompt_opts = { virt_text = prompt, virt_text_pos = "inline", right_gravity = false }
+    local right_opts = { virt_text = { { "│", BORDER } }, virt_text_win_col = indent + box - 1 }
     for k, line in ipairs(code) do
-      local l, from = first + k, math.min(indent, #line:match("^ *"))
-      local left = { { (" "):rep(indent - from) .. "│ ", BORDER } }
+      local l, from = first + k, math.min(indent, lead_spaces(line))
+      local left = plain
       if prompts then
-        left[2] = { prompts[k] and "❯ " or "  ", "DocviewPrompt" }
+        left = prompt
+        left[1][1] = (" "):rep(indent - from) .. "│ "
+        left[2][1] = prompts[k] and "❯ " or "  "
         if prompts[k] and prompts[k].typed > 0 then
           conceal(l, from + 1, from + prompts[k].typed)
         end
+        mark(l, from, prompt_opts)
+      else
+        left[1][1] = (" "):rep(indent - from) .. "│ "
+        mark(l, from, plain_opts)
       end
-      mark(l, from, { virt_text = left, virt_text_pos = "inline", right_gravity = false })
       if widths[k] + 2 <= box then
-        mark(l, 0, { virt_text = { { "│", BORDER } }, virt_text_win_col = indent + box - 1 })
+        mark(l, 0, right_opts)
       end
     end
     for _, l in ipairs({ first, last }) do
@@ -737,11 +772,13 @@ function M.decorate(buf)
   end
   while lnum <= #lines do
     local line = lines[lnum]
-    local mark_of_fence = markdown.fence_of(line)
-    if not line:match("^%s*>") then
+    local lead = lead_spaces(line)
+    local first = line:byte(lead + 1)
+    local mark_of_fence = (line:find("`", 1, true) or line:find("~", 1, true)) and markdown.fence_of(line)
+    if first ~= 62 then
       callout = nil
     end
-    local blank_before = lnum == 1 or lines[lnum - 1]:match("^%s*$") ~= nil
+    local blank_before = lnum == 1 or lead_spaces(lines[lnum - 1]) == #lines[lnum - 1]
     if fence then
       if line:match("^%s*[`~]+%s*$") and vim.trim(line):sub(1, #fence) == fence then
         fence = nil
@@ -749,15 +786,15 @@ function M.decorate(buf)
     elseif mark_of_fence then
       fence = mark_of_fence
       draw_code(lnum, fence)
-    elseif not in_list and line:match("^    ") and blank_before then
+    elseif not in_list and lead >= 4 and blank_before then
       -- Code, until something less indented.
-      while lines[lnum + 1] and (lines[lnum + 1]:match("^    ") or lines[lnum + 1]:match("^%s*$")) do
+      while lines[lnum + 1] and (lead_spaces(lines[lnum + 1]) >= 4 or lead_spaces(lines[lnum + 1]) == #lines[lnum + 1]) do
         lnum = lnum + 1
       end
-    elseif not line:match("^%s*$") then
-      local grid_end = markdown.grid_table(lines, lnum)
+    elseif lead < #line then
+      local grid_end = (first == 43) and markdown.grid_table(lines, lnum) or nil
       local pipe_end, header = nil, nil
-      if not grid_end then
+      if not grid_end and line:find("|", 1, true) then
         pipe_end, header = markdown.pipe_table(lines, lnum)
       end
       if grid_end then
@@ -771,7 +808,7 @@ function M.decorate(buf)
           draw_pipes(lnum, pipe_end, widths, total, cells)
         end
         lnum = pipe_end
-      elseif line:match("^ ? ? ?[%-*_]") and markdown.is_rule(line) then
+      elseif lead <= 3 and (first == 45 or first == 42 or first == 95) and markdown.is_rule(line) then
         for pos = 1, #line do
           conceal(lnum, pos, pos, "─", BORDER)
         end
@@ -780,8 +817,8 @@ function M.decorate(buf)
         mark(lnum, 0, { end_row = lnum - 1, end_col = 0, conceal_lines = "" })
       else
         local from = 1
-        local hashes = line:match("^ ? ? ?#+%s+")
-        local quote = line:match("^[ >]*>") or ""
+        local hashes = (lead <= 3 and first == 35) and line:match("^ ? ? ?#+%s+") or nil
+        local quote = line:find(">", 1, true) and line:match("^[ >]*>") or ""
         local kind = quote ~= "" and line:match("^%s*%[!(%a+)%]%s*$", #quote + 1)
         callout = quote ~= "" and (callouts[kind and kind:upper()] or callout) or nil
         for pos in quote:gmatch("()>") do
