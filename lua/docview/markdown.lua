@@ -795,9 +795,11 @@ local function share(natural, words, avail)
       widths[pick], left = widths[pick] + 1, left - 1
     end
   end
-  grow(vim.tbl_map(function(w)
-    return math.min(w, 24)
-  end, words))
+  local limit = {}
+  for c = 1, #words do
+    limit[c] = math.min(words[c], 24)
+  end
+  grow(limit)
   grow(natural)
   return widths
 end
@@ -875,9 +877,18 @@ local function draw_table(rows, aligns, head, max, srcs)
         local before = aligns[c] == "right" and gap or aligns[c] == "center" and math.floor(gap / 2) or 0
         line[#line + 1] = { (" "):rep(before) }
         for _, seg in ipairs(content) do
-          line[#line + 1] = r <= head
-              and { seg[1], hl = vim.list_extend({ "@markup.strong" }, seg.hl or {}), url = seg.url }
-            or seg
+          if r <= head then
+            local hl = { "@markup.strong" }
+            local extra = seg.hl
+            if extra then
+              for k = 1, #extra do
+                hl[#hl + 1] = extra[k]
+              end
+            end
+            line[#line + 1] = { seg[1], hl = hl, url = seg.url }
+          else
+            line[#line + 1] = seg
+          end
         end
         line[#line + 1] = { (" "):rep(gap - before) }
         line[#line + 1] = { c < n and " │ " or " │", hl = { BORDER } }
