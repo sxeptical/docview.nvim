@@ -125,6 +125,47 @@ setmetatable(M, {
 
 local group = vim.api.nvim_create_augroup("docview", { clear = true })
 
+-- The picker hook needs docview/preview.lua, and installing it means requiring
+-- snacks.picker.preview, which is a failed search through 'runtimepath' at startup. Hook
+-- it once snacks' picker previewer is loaded instead, before any preview can be drawn.
+local function hook_preview()
+  require("docview.preview").hook()
+end
+
+local watching
+
+local function watch_snacks()
+  if package.loaded["snacks.picker.preview"] then
+    return hook_preview()
+  end
+  if watching then
+    return
+  end
+  watching = true
+  local searchers = package.searchers or package.loaders
+  local function searcher(name)
+    if name ~= "snacks.picker.preview" then
+      return
+    end
+    for i = 2, #searchers do
+      local ok, loader, extra = pcall(searchers[i], name)
+      if ok and type(loader) == "function" then
+        return function(modname)
+          local mod = loader(modname, extra)
+          if mod ~= nil then
+            package.loaded[modname] = mod
+          elseif package.loaded[modname] == nil then
+            package.loaded[modname] = true
+          end
+          hook_preview()
+          return package.loaded[modname]
+        end
+      end
+    end
+  end
+  table.insert(searchers, 1, searcher)
+end
+
 -- The bundled zip plugin also opens .docx/.xlsx/.pptx/.odt with BufReadCmd and would append
 -- its archive listing to our buffer, so drop any other handler for the same patterns.
 local function claim(patterns)
@@ -146,7 +187,7 @@ end
 
 function M.register()
   vim.api.nvim_clear_autocmds({ group = group })
-  require("docview.preview").hook()
+  watch_snacks()
   vim.api.nvim_create_autocmd("FileType", {
     group = group,
     desc = "docview: style Markdown files",
