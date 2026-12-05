@@ -4,7 +4,20 @@ end
 vim.g.loaded_docview = true
 
 -- Autocmds are cheap; the converters are only required when a document is opened.
-require("docview").register()
+-- The module is loaded from this checkout directly: `require` would search every entry of
+-- 'runtimepath' for it first, which takes longer than the module itself.
+local docview = package.loaded["docview"]
+if not docview then
+  local source = debug.getinfo(1, "S").source
+  local chunk = source:sub(1, 1) == "@" and loadfile(vim.fn.fnamemodify(source:sub(2), ":p:h:h") .. "/lua/docview/init.lua")
+  if chunk then
+    docview = chunk()
+    package.loaded["docview"] = docview
+  else
+    docview = require("docview")
+  end
+end
+docview.register()
 
 vim.api.nvim_create_user_command("DocviewOpen", function()
   require("docview").open_external()
