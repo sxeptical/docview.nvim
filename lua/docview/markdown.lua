@@ -69,6 +69,20 @@ local function closing(src, pos, open, close)
     elseif c == "`" then
       local e, ticks = code_span(src, i)
       i = e or (i + ticks - 1)
+    elseif open == "(" and (c == '"' or c == "'") then
+      -- A link title, which may hold the parenthesis that ends the link.
+      local j = i + 1
+      while j <= #src do
+        local d = src:sub(j, j)
+        if d == "\\" then
+          j = j + 2
+        elseif d == c then
+          break
+        else
+          j = j + 1
+        end
+      end
+      i = j
     elseif c == open then
       depth = depth + 1
     elseif c == close then

@@ -20,6 +20,12 @@ test("inline markup goes, text that looks like it stays", function()
   eq("* not closed and [brackets] and `tick", shown("* not closed and [brackets] and `tick"))
 end)
 
+test("a closing parenthesis in a link title does not end the link", function()
+  eq("a link here", shown('a [link](u "title ) with ( paren") here'))
+  eq("a link here", shown("a [link](u 'title ) with ( paren') here"))
+  eq("a link here", shown('a [link](u "title \\" ) here") here'))
+end)
+
 test("a run of markers can close one span and open the next", function()
   eq("ab", shown("**a***b*"))
   eq("ab", shown("***a**b*"))
