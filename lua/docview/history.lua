@@ -42,7 +42,12 @@ local function adopt_legacy(path, dir)
       local stamp = rest:match("^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%." .. vim.pesc(ext) .. "$")
       if stamp then
         vim.fn.mkdir(dir, "p")
-        vim.uv.fs_rename(root .. "/" .. name, ("%s/%s.%s"):format(dir, stamp, ext))
+        -- Never replace a version already there; number it like a same-second save.
+        local dest, n = ("%s/%s.%s"):format(dir, stamp, ext), 2
+        while vim.uv.fs_stat(dest) do
+          dest, n = ("%s/%s-%d.%s"):format(dir, stamp, n, ext), n + 1
+        end
+        vim.uv.fs_rename(root .. "/" .. name, dest)
       end
     end
   end
