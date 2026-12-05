@@ -808,35 +808,34 @@ local function emitted(t)
   return t.bind and t.bind.new or t.raw
 end
 
--- Functions that the tests patch at runtime; capturing one would hide the patch.
-local alias_forbidden = { ["vim.notify"] = true, ["vim.fn.executable"] = true }
-
--- Only namespaces and library functions whose value does not change. In particular,
--- never capture a data field such as vim.b.docview or vim.v.count: those are expected
--- to change after the module loads.
+-- Only tables may be cached. A function value (vim.system, vim.schedule, vim.fn.delete,
+-- vim.api.nvim_set_option_value, ...) can be replaced at runtime by tests or users, and a
+-- captured copy would keep calling the old one. Through an aliased table the field is
+-- still looked up at call time, so patching it later stays visible.
 local alias_tables = {
-  vim = true, ["vim.api"] = true, ["vim.fn"] = true, ["vim.uv"] = true, ["vim.log"] = true,
+  vim = true, ["vim.api"] = true, ["vim.fn"] = true, ["vim.uv"] = true, ["vim.loop"] = true,
+  ["vim.log"] = true, ["vim.log.levels"] = true, ["vim.b"] = true, ["vim.bo"] = true,
+  ["vim.w"] = true, ["vim.wo"] = true, ["vim.t"] = true, ["vim.g"] = true, ["vim.v"] = true,
+  ["vim.o"] = true, ["vim.env"] = true, ["vim.fs"] = true, ["vim.json"] = true,
+  ["vim.text"] = true, ["vim.version"] = true, ["vim.ui"] = true, ["vim.health"] = true,
+  ["vim.diagnostic"] = true, ["vim.lsp"] = true, ["vim.filetype"] = true, ["vim.hl"] = true,
+  ["vim.keymap"] = true, ["vim.secure"] = true, ["vim.glob"] = true, ["vim.mpack"] = true,
+  ["vim.base64"] = true,
   string = true, table = true, math = true, os = true, io = true, coroutine = true,
   debug = true, utf8 = true, bit = true, jit = true,
 }
-local alias_single = {
-  require = true, ipairs = true, pairs = true, pcall = true, tostring = true,
-  tonumber = true, type = true, error = true, assert = true, setmetatable = true,
-  getmetatable = true, next = true, select = true, unpack = true, rawget = true,
-  rawset = true, rawequal = true, string = true, table = true, math = true, os = true,
-  io = true, coroutine = true, debug = true, utf8 = true, vim = true, bit = true,
-  jit = true,
-}
 
 local function alias_allowed(text)
-  if alias_forbidden[text] then
-    return false
+  return alias_tables[text] == true
+end
+
+local function alias_value(text)
+  local chunk = (loadstring or load)("return " .. text)
+  if not chunk then
+    return nil
   end
-  if alias_tables[text] or alias_single[text] then
-    return true
-  end
-  local prefix = text:match("^(.*)%.[^.]+$")
-  return prefix ~= nil and alias_tables[prefix] ~= nil
+  local ok, value = pcall(chunk)
+  return ok and value or nil
 end
 
 local function chain_parts(text)
@@ -871,10 +870,10 @@ local function assigned_at(c, tokens, i)
   return next_token ~= nil and (next_token.raw == "=" or next_token.raw == ",")
 end
 
---- Finds repeated free chains (`vim.api.nvim_buf_set_extmark`, `require`, ...) worth
---- caching in a short file-level local. Aliases are plain locals, so the token check can
---- expand them back to the source chain it captured.
-local function alias_plan(tokens, bindings, free)
+--- Finds repeated table paths (`vim`, `vim.api`, `string`, ...) worth caching in a short
+--- file-level local. Aliases are plain locals, so the token check expands them back to the
+--- source path it captured.
+local function alias_plan(name, tokens, bindings, free)
   local candidates = {}
   local function add(text, ntok)
     local c = candidates[text]
@@ -899,11 +898,17 @@ local function alias_plan(tokens, bindings, free)
   end
   local list = {}
   for _, c in pairs(candidates) do
-    if #c.text > 1 and alias_allowed(c.text) then
-      c.parts = chain_parts(c.text)
-      c.potential = c.count * (#c.text - 1) - (10 + #c.text)
-      if c.potential > 4 then
-        list[#list + 1] = c
+    if alias_allowed(c.text) then
+      local value = alias_value(c.text)
+      if type(value) == "function" then
+        error(("%s: refusing to cache function %s"):format(name, c.text), 0)
+      end
+      if type(value) == "table" then
+        c.parts = chain_parts(c.text)
+        c.potential = c.count * (#c.text - 1) - (10 + #c.text)
+        if c.potential > 4 then
+          list[#list + 1] = c
+        end
       end
     end
   end
@@ -911,7 +916,10 @@ local function alias_plan(tokens, bindings, free)
     if a.potential ~= b.potential then
       return a.potential > b.potential
     end
-    return #a.text > #b.text
+    if #a.text ~= #b.text then
+      return #a.text > #b.text
+    end
+    return a.text < b.text
   end)
   local chosen = {}
   for i = 1, math.min(#list, 24) do
@@ -943,7 +951,10 @@ local function alias_plan(tokens, bindings, free)
       end
     end
     table.sort(keep, function(a, b)
-      return a.saves > b.saves
+      if a.saves ~= b.saves then
+        return a.saves > b.saves
+      end
+      return a.text < b.text
     end)
     if #keep > 24 then
       keep = { unpack(keep, 1, 24) }
@@ -1058,7 +1069,7 @@ local function minify_source(name, src)
     skipped = what
   end
 
-  local plan = rename and alias_plan(orig, bindings, free) or { list = {} }
+  local plan = rename and alias_plan(name, orig, bindings, free) or { list = {} }
   local prelude = alias_prelude(plan)
 
   local parts = {}
@@ -1306,12 +1317,34 @@ local function pack(...)
   return { n = select("#", ...), ... }
 end
 
+-- Paths that must never be captured: tests and users replace these functions at runtime.
+local alias_function_paths = {
+  "vim.system", "vim.schedule", "vim.api.nvim_set_option_value", "vim.uv.now",
+  "vim.fn.delete", "vim.notify",
+}
+
+local function alias_targets(out)
+  local targets, rest = {}, out
+  while true do
+    local name, path, tail = rest:match("^local ([%a_][%w_]*)=([%a_][%w_.]*) (.*)$")
+    if not name then
+      break
+    end
+    targets[#targets + 1] = path
+    rest = tail
+  end
+  return targets
+end
+
+-- The one deliberately malformed source; keyed by the text so adding cases cannot shift it.
+local expect_error = { [ [[local x = 1..2]] ] = true }
+
 local function selftest()
   local failures = 0
   for i, src in ipairs(selftest_cases) do
-    local expect_error = i == 22
+    local bad = expect_error[src] == true
     local ok, out = pcall(minify_source, "selftest-" .. i, src)
-    if expect_error then
+    if bad then
       if ok then
         failures = failures + 1
         io.write(("selftest %d: expected malformed number to be rejected\n"):format(i))
@@ -1348,10 +1381,61 @@ local function selftest()
       end
     end
   end
+  -- No function may be captured; only tables are aliased.
+  local alias_cases = 0
+  for _, path in ipairs(alias_function_paths) do
+    alias_cases = alias_cases + 1
+    local uses = {}
+    for i = 1, 12 do
+      uses[i] = path
+    end
+    local ok, out = pcall(minify_source, "alias-path-" .. path,
+      "return { " .. table.concat(uses, ", ") .. " }")
+    if not ok then
+      failures = failures + 1
+      io.write(("alias path %s: %s\n"):format(path, out))
+    else
+      for _, target in ipairs(alias_targets(out)) do
+        local value = alias_value(target)
+        if target == path then
+          failures = failures + 1
+          io.write(("alias path %s was captured\n"):format(path))
+        elseif type(value) ~= "table" then
+          failures = failures + 1
+          io.write(("alias path %s cached %s, which is a %s\n"):format(path, target, type(value)))
+        end
+      end
+    end
+  end
+  -- A table alias must still see a function replaced after the module was loaded.
+  alias_cases = alias_cases + 1
+  local uses = {}
+  for i = 1, 8 do
+    uses[i] = "vim.api.nvim_get_current_buf()"
+  end
+  local ok, out = pcall(minify_source, "alias-runtime",
+    "return function() return { " .. table.concat(uses, ", ") .. " } end")
+  if not ok then
+    failures = failures + 1
+    io.write(("alias runtime: %s\n"):format(out))
+  else
+    local fn = assert((loadstring or load)(out, "@alias-runtime"))()
+    local original = vim.api.nvim_get_current_buf
+    vim.api.nvim_get_current_buf = function()
+      return 424242
+    end
+    local values = pack(pcall(fn))
+    vim.api.nvim_get_current_buf = original
+    if not values[1] or #values[2] ~= 8 or values[2][1] ~= 424242 then
+      failures = failures + 1
+      io.write(("alias runtime: table alias did not see the replacement\n"))
+    end
+  end
   if failures > 0 then
     error(("%d selftest(s) failed"):format(failures), 0)
   end
-  io.write(("%d minify and %d rename cases pass\n"):format(#selftest_cases - 1, #rename_cases))
+  io.write(("%d minify, %d rename and %d alias cases pass\n"):format(
+    #selftest_cases - 1, #rename_cases, alias_cases))
 end
 
 if _G.arg and (_G.arg[1] == "--selftest" or _G.arg[1] == "-selftest") then
