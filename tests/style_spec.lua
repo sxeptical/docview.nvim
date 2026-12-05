@@ -130,12 +130,18 @@ local function editing(lines, fn, file)
     ]], n)
   end
   local ok, err = pcall(function()
+    -- Under `make test-dist` DOCVIEW_ROOT names the tree to test (relative to here).
+    local root = vim.env.DOCVIEW_ROOT
+    if root == "" then
+      root = nil
+    end
+    root = root and vim.fn.fnamemodify(root, ":p") or vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
     nvim.lua("vim.g.as_file, vim.o.columns = ...", file or false, 60)
     nvim.lua([[
       vim.opt.rtp:prepend((...))
       vim.api.nvim_buf_set_lines(0, 0, -1, false, select(2, ...))
       require("docview.style").edit(0, vim.g.as_file)
-    ]], vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h"), lines)
+    ]], root, lines)
     fn(nvim)
   end)
   vim.fn.jobstop(chan)
