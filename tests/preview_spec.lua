@@ -99,3 +99,40 @@ test("a same-size, same-mtime rewrite is previewed with its new text", function(
   end
 end)
 
+local target = "snacks.picker.preview"
+
+local function searchers()
+  return package.searchers or package.loaders
+end
+
+test("an error from another searcher is not swallowed", function()
+  local list, loaded, preloaded = searchers(), package.loaded[target], package.preload[target]
+  package.loaded[target] = nil
+  package.preload[target] = function()
+    return { file = function() end }
+  end
+  local boom = function(name)
+    if name == target then
+      error("searcher exploded")
+    end
+  end
+  local ok, err = pcall(function()
+    docview.register()
+    table.insert(list, 2, boom)
+    local loaded_ok, load_err = pcall(require, target)
+    eq(false, loaded_ok)
+    truthy(tostring(load_err):find("searcher exploded", 1, true), tostring(load_err))
+  end)
+  for i = #list, 1, -1 do
+    if list[i] == boom then
+      table.remove(list, i)
+    end
+  end
+  -- A successful load is needed to let the watcher remove itself.
+  pcall(require, target)
+  package.preload[target], package.loaded[target] = preloaded, loaded
+  if not ok then
+    error(err, 0)
+  end
+end)
+

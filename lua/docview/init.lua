@@ -148,8 +148,9 @@ local function watch_snacks()
       return
     end
     for i = 2, #searchers do
-      local ok, loader, extra = pcall(searchers[i], name)
-      if ok and type(loader) == "function" then
+      -- Errors from another searcher must reach require as they would without us.
+      local loader, extra = searchers[i](name)
+      if type(loader) == "function" then
         return function(modname)
           local mod = loader(modname, extra)
           if mod ~= nil then
