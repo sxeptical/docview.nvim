@@ -267,6 +267,32 @@ test("goto_page names a page too large to be represented as the user typed it", 
   eq("docview: no page 9; the document has 3 pages", seen[1].msg)
 end)
 
+test("goto_page 1 on a single-page PDF goes to the top", function()
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "line 1", "line 2", "line 3" })
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  vim.b[buf].docview = { source = "/x/one.pdf", view = "text" }
+  local seen = notifications(function()
+    docview.goto_page(1)
+  end)
+  eq({}, seen)
+  eq(1, vim.api.nvim_win_get_cursor(0)[1])
+  -- The only other page number is out of range, with the usual message.
+  seen = notifications(function()
+    docview.goto_page(2)
+  end)
+  eq(vim.log.levels.WARN, seen[1].level)
+  eq("docview: no page 2; the document has 1 page", seen[1].msg)
+  -- A document that is not paged keeps the no-headers message.
+  vim.b[buf].docview = { source = "/x/notes.docx", view = "text" }
+  seen = notifications(function()
+    docview.goto_page(1)
+  end)
+  eq(vim.log.levels.WARN, seen[1].level)
+  truthy(seen[1].msg:find("no page headers", 1, true), seen[1].msg)
+end)
+
 test("goto_page says what went wrong", function()
   pages_buffer()
   docview.goto_page(2)

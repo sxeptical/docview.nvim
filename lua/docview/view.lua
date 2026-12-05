@@ -580,11 +580,24 @@ function M.goto_page(page)
   if vim.fn.search(([[^\s*── Page %d of \d\+ ──]]):format(page), "w") == 0 then
     local header = vim.fn.search(page_pattern, "wcn")
     local total = header > 0 and tonumber(vim.fn.getline(header):match("of (%d+)"))
+    if not total then
+      local state = vim.b.docview
+      if state and state.view == "text" and vim.fn.fnamemodify(state.source or "", ":e"):lower() == "pdf" then
+        -- paginate leaves no header on a single-page PDF, so its only page has none.
+        total = 1
+      end
+    end
+    if total == 1 and page == 1 then
+      -- Its only page is the top of the document.
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      vim.cmd("normal! zt")
+      return
+    end
     -- "%d" saturates above 2^53; say what the user typed instead of a wrong number.
     local named = page <= 9007199254740992 and ("%d"):format(page)
       or (type(given) == "string" and vim.trim(given) or tostring(page))
     return vim.notify(
-      total and ("docview: no page %s; the document has %d pages"):format(named, total)
+      total and ("docview: no page %s; the document has %d page%s"):format(named, total, total == 1 and "" or "s")
         or "docview: no page headers in this view (the text view has them for PDFs only)",
       vim.log.levels.WARN
     )
