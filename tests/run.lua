@@ -14,6 +14,13 @@ if dist_env and dist_env ~= "" then
   -- Child Neovims started by specs inherit this (style_spec starts one).
   vim.env.DOCVIEW_ROOT = root
 end
+
+-- Keep the cache and version history out of the real ones, before anything loads.
+local home = vim.fn.tempname()
+for _, name in ipairs({ "CACHE", "DATA", "STATE", "CONFIG" }) do
+  vim.env["XDG_" .. name .. "_HOME"] = home .. "/" .. name:lower()
+end
+
 vim.opt.rtp:prepend(root)
 
 if dist_env and dist_env ~= "" then
@@ -26,7 +33,21 @@ if dist_env and dist_env ~= "" then
   assert(under(matches[1], root), ("docview would load from %s, not DOCVIEW_ROOT %s"):format(matches[1], root))
   assert(not under(matches[1], repo .. "/lua"),
     ("docview would load from the repository at %s"):format(matches[1]))
-  assert(require("docview") ~= nil, "docview did not load from DOCVIEW_ROOT")
+  local module = require("docview")
+  local source
+  for _, value in pairs(module) do
+    if type(value) == "function" then
+      local info = debug.getinfo(value, "S")
+      if info and info.source and info.source:sub(1, 1) == "@" then
+        source = info.source:sub(2)
+        break
+      end
+    end
+  end
+  assert(source and under(source, root),
+    ("docview was loaded from %s, not DOCVIEW_ROOT %s"):format(source or "<unknown>", root))
+  assert(not under(source, repo .. "/lua"),
+    ("docview was loaded from the repository at %s"):format(source))
   for entry in package.path:gmatch("[^;]+") do
     local path = vim.fn.fnamemodify(entry:gsub("%?", ""), ":p")
     assert(not under(path, repo .. "/lua"), ("the repository lua/ is on package.path: %s"):format(entry))
@@ -34,12 +55,6 @@ if dist_env and dist_env ~= "" then
   for _, entry in ipairs(vim.opt.rtp:get()) do
     assert(not under(entry, repo .. "/lua"), ("the repository lua/ is on runtimepath: %s"):format(entry))
   end
-end
-
--- Keep the cache and version history out of the real ones.
-local home = vim.fn.tempname()
-for _, name in ipairs({ "CACHE", "DATA", "STATE", "CONFIG" }) do
-  vim.env["XDG_" .. name .. "_HOME"] = home .. "/" .. name:lower()
 end
 
 local tests, current = {}, nil

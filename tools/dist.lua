@@ -50,12 +50,6 @@ local function long_open(src, i)
   end
 end
 
-local function count_newlines(s)
-  local _, n = s:gsub("\r\n", "\n")
-  local _, m = s:gsub("[^\n]", "")
-  return n - m + select(2, s:gsub("\n", "")) - select(2, s:gsub("\r\n", ""))
-end
-
 --- Splits `src` into tokens. Comments are tokens too (kind "comment"); whitespace is not.
 --- Kinds: name, number, string, symbol, comment.
 local function tokenize(src, opts)
@@ -234,39 +228,6 @@ local function code_tokens(tokens)
   return out
 end
 
-local function same_tokens(a, b)
-  if #a ~= #b then
-    return false
-  end
-  for i = 1, #a do
-    if a[i].kind ~= b[i].kind or a[i].raw ~= b[i].raw then
-      return false
-    end
-  end
-  return true
-end
-
---- True when writing `prev` directly before `next` would merge them into other tokens.
-local function needs_separator(out, prev, next)
-  if sub(next.raw, 1, 1) == "[" then
-    local last = out:sub(-1)
-    -- Never let two tokens combine into a long bracket opener like [[ or [=[.
-    if last == "[" or last == "=" then
-      return true
-    end
-  end
-  local ok, pair = pcall(tokenize, prev.raw .. next.raw, { no_shebang = true })
-  if not ok then
-    return true
-  end
-  pair = code_tokens(pair)
-  return #pair ~= 2
-    or pair[1].kind ~= prev.kind
-    or pair[1].raw ~= prev.raw
-    or pair[2].kind ~= next.kind
-    or pair[2].raw ~= next.raw
-end
-
 local keywords = {}
 for word in ("and break do else elseif end false for function if in local nil not or "
   .. "repeat return then true until while"):gmatch("%S+") do
@@ -288,6 +249,14 @@ local function uses_dynamic(tokens)
         and tokens[i + 2] and tokens[i + 2].raw == "getlocal" then
         return true, "debug.getlocal"
       end
+    end
+    -- debug["getlocal"] and an aliased debug (local d = debug; d.getlocal) as well.
+    if t.kind == "name" and t.raw == "getlocal" and tokens[i - 1]
+      and tokens[i - 1].raw == "." then
+      return true, "debug.getlocal"
+    end
+    if t.kind == "string" and t.raw:find("getlocal", 1, true) then
+      return true, "debug.getlocal"
     end
   end
   return false
@@ -1259,6 +1228,9 @@ local function build()
   local sizes, source_bytes = {}, 0
   for _, dir in ipairs({ "lua", "plugin" }) do
     local built, src = copy_tree(repo .. "/" .. dir, dist .. "/" .. dir, true)
+    for _, file in ipairs(built) do
+      file.rel = dir .. "/" .. file.rel
+    end
     vim.list_extend(sizes, built)
     source_bytes = source_bytes + src
   end
@@ -1360,6 +1332,14 @@ local goto_cases = {
   "goto(1)",
 }
 
+-- Sources that must (or must not) make the renamer skip the file.
+local dynamic_cases = {
+  { src = "local d = debug d.getlocal(1)", skipped = "debug.getlocal" },
+  { src = 'local d = debug d["getlocal"](1)', skipped = "debug.getlocal" },
+  { src = "return getfenv(1)", skipped = "getfenv" },
+  { src = "local load = function() return 1 end return load", skipped = false },
+}
+
 local function pack(...)
   return { n = select("#", ...), ... }
 end
@@ -1438,6 +1418,17 @@ local function selftest()
       io.write(("goto %d: output does not compile\n  in:  %s\n  out: %s\n"):format(i, src, out))
     end
   end
+  for i, case in ipairs(dynamic_cases) do
+    local ok, out, _, skipped = pcall(minify_source, "dynamic-" .. i, case.src)
+    if not ok then
+      failures = failures + 1
+      io.write(("dynamic %d: %s\n"):format(i, out))
+    elseif (skipped or false) ~= (case.skipped or false) then
+      failures = failures + 1
+      io.write(("dynamic %d: skipped %s, wanted %s\n"):format(
+        i, tostring(skipped), tostring(case.skipped)))
+    end
+  end
   -- No function may be captured; only tables are aliased.
   local alias_cases = 0
   for _, path in ipairs(alias_function_paths) do
@@ -1504,8 +1495,8 @@ local function selftest()
   if failures > 0 then
     error(("%d selftest(s) failed"):format(failures), 0)
   end
-  io.write(("%d minify, %d rename, %d goto, %d alias and %d bytecode cases pass\n"):format(
-    #selftest_cases - 1, #rename_cases, #goto_cases, alias_cases, bytecode_cases))
+  io.write(("%d minify, %d rename, %d goto, %d dynamic, %d alias and %d bytecode cases pass\n"):format(
+    #selftest_cases - 1, #rename_cases, #goto_cases, #dynamic_cases, alias_cases, bytecode_cases))
 end
 
 if _G.arg and (_G.arg[1] == "--selftest" or _G.arg[1] == "-selftest") then
