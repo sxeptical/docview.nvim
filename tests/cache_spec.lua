@@ -87,9 +87,7 @@ local function current_doc()
   vim.fn.delete(cache.root(), "rf")
   local file = tempdir() .. "/doc.pdf"
   touch(file)
-  local st = vim.uv.fs_stat(file)
-  local key = table.concat({ file, st.size, st.mtime.sec, st.mtime.nsec }, ":")
-  local dir = ("%s/%s-%s"):format(cache.root(), vim.fn.sha256(file):sub(1, 12), vim.fn.sha256(key):sub(1, 12))
+  local dir = cache.root() .. "/" .. cache.version_name(file, vim.uv.fs_stat(file))
   vim.fn.mkdir(dir, "p")
   vim.fn.writefile({ file }, dir .. "/source")
   local history = require("docview.history")
@@ -152,9 +150,7 @@ end)
 
 -- A cache folder for `file` as pages.cache_dir() names it, with the file as its source.
 local function doc_dir(file)
-  local st = vim.uv.fs_stat(file)
-  local key = table.concat({ file, st.size, st.mtime.sec, st.mtime.nsec }, ":")
-  local dir = ("%s/%s-%s"):format(cache.root(), vim.fn.sha256(file):sub(1, 12), vim.fn.sha256(key):sub(1, 12))
+  local dir = cache.root() .. "/" .. cache.version_name(file, vim.uv.fs_stat(file))
   vim.fn.mkdir(dir, "p")
   vim.fn.writefile({ file }, dir .. "/source")
   return dir

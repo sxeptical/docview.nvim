@@ -166,10 +166,10 @@ local function cache_dir(path)
   if not stat then
     return nil, "cannot read " .. vim.fn.fnamemodify(path, ":~") .. ": " .. tostring(err)
   end
-  local key = table.concat({ path, stat.size, stat.mtime.sec, stat.mtime.nsec }, ":")
-  local root = require("docview.cache").root()
-  local prefix = vim.fn.sha256(path):sub(1, 12)
-  local dir = ("%s/%s-%s"):format(root, prefix, vim.fn.sha256(key):sub(1, 12))
+  local cache = require("docview.cache")
+  local folder = cache.version_name(path, stat)
+  local root = cache.root()
+  local dir = root .. "/" .. folder
   if vim.fn.isdirectory(dir) == 1 then
     local now = os.time()
     vim.uv.fs_utime(dir, now, now)
@@ -178,9 +178,10 @@ local function cache_dir(path)
   vim.fn.mkdir(dir, "p")
   vim.fn.writefile({ path }, dir .. "/source")
   -- The document changed since it was last rendered: its earlier versions are useless now.
+  local prefix = folder:sub(1, 13)
   for name in vim.fs.dir(root) do
     local other = root .. "/" .. name
-    if vim.startswith(name, prefix .. "-") and other ~= dir and not M.in_use(other) then
+    if vim.startswith(name, prefix) and other ~= dir and not M.in_use(other) then
       vim.fn.delete(other, "rf")
     end
   end

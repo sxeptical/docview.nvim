@@ -157,3 +157,36 @@ test("a picker conversion's cache folder stays in use while it runs", function()
     error(err, 0)
   end
 end)
+
+-- A whole-second mtime (filesystems without sub-second times, rsync, `touch -t`) must not
+-- hide an edit of the same length: the version in the folder name covers ctime and the
+-- inode, which a write changes, so the old pages are not shown again.
+test("an edit with the same size and second gets a new cache folder", function()
+  vim.fn.delete(require("docview.cache").root(), "rf")
+  local file = tempdir() .. "/same.pdf"
+  local function write(content)
+    local fd = assert(io.open(file, "wb"))
+    fd:write(content)
+    fd:close()
+  end
+  local function folder()
+    pages.prepare(file, function() end)
+    local found
+    local root = require("docview.cache").root()
+    for name, kind in vim.fs.dir(root) do
+      local source = root .. "/" .. name .. "/source"
+      if kind == "directory" and vim.fn.filereadable(source) == 1 and vim.fn.readfile(source)[1] == file then
+        found = name
+      end
+    end
+    return found
+  end
+  write("first!")
+  local mtime = vim.uv.fs_stat(file).mtime.sec
+  vim.uv.fs_utime(file, mtime, mtime) -- whole seconds, like a filesystem without nsec
+  local first = truthy(folder(), "the document's cache folder")
+  write("secnd!") -- the same size
+  vim.uv.fs_utime(file, mtime, mtime)
+  local second = truthy(folder(), "the document's cache folder after the edit")
+  truthy(first ~= second, "the edit reused " .. first)
+end)

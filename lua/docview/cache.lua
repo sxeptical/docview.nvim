@@ -98,14 +98,27 @@ function remove_tree(dir, depth)
   return total
 end
 
+--- The folder name of one version of `path`, from its stat `st`: "<path hash>-<version
+--- hash>". The version hash covers the ctime and inode as well, so a write that keeps the
+--- document's size and whole-second modification time still gets a new folder.
+---@param path string
+---@param st table
+---@return string
+function M.version_name(path, st)
+  local key = table.concat(
+    { path, st.size, st.mtime.sec, st.mtime.nsec, st.ctime.sec, st.ctime.nsec, st.ino or 0 },
+    ":"
+  )
+  return vim.fn.sha256(path):sub(1, 12) .. "-" .. vim.fn.sha256(key):sub(1, 12)
+end
+
 -- The version a cache folder was made for, as cache_dir() in pages.lua names it.
 local function current_name(path)
   local st = stat(path)
   if not st then
     return nil
   end
-  local key = table.concat({ path, st.size, st.mtime.sec, st.mtime.nsec }, ":")
-  return vim.fn.sha256(path):sub(1, 12) .. "-" .. vim.fn.sha256(key):sub(1, 12)
+  return M.version_name(path, st)
 end
 
 local function in_use(dir)
