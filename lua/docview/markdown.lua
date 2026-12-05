@@ -1100,6 +1100,10 @@ local function grid_rows(lines, base, max, opts)
       end
     end
   end
+  if #rows == 0 then
+    -- A table of rules with no cells still has a frame worth keeping.
+    return merged_grid(lines, grid, base, opts)
+  end
   for _, row in ipairs(rows) do
     if #row == 0 then
       return merged_grid(lines, grid, base, opts)

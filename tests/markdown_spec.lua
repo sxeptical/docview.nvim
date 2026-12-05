@@ -104,6 +104,10 @@ test("grid tables hold paragraphs and lists", function()
 +----------+---------------+]]))
 end)
 
+test("a grid table of only rules keeps its frame", function()
+  eq({ "╭───┬───╮", "╰───┴───╯" }, render("+---+---+\n+---+---+"))
+end)
+
 test("merged cells keep their place", function()
   eq({
     "╭──────┬───────╮",
