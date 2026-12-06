@@ -582,3 +582,28 @@ test("a callout directly after another is not swallowed", function()
   truthy(not all:find("[!tip]", 1, true), all)
   truthy(all:find("body one", 1, true) and all:find("body two", 1, true), all)
 end)
+
+test("YAML block scalars, comments, flow lists and escapes", function()
+  local literal = markdown.render({ "---", "description: |", "  line one", "  line two", "---" }, { width = 60, reflow = true })
+  truthy(not table.concat(literal, "\n"):find("|", 1, true))
+  truthy(vim.tbl_contains(literal, "description  line one"), vim.inspect(literal))
+  truthy(vim.tbl_contains(literal, "             line two"), vim.inspect(literal))
+
+  local folded = markdown.render({ "---", "description: >-", "  line one", "  line two", "---" }, { width = 60, reflow = true })
+  truthy(vim.tbl_contains(folded, "description  line one line two"), vim.inspect(folded))
+
+  local comments = markdown.render({ "---", "title: x # c", "tags: # only a comment", 'note: "a # b"', "---" }, { width = 60, reflow = true })
+  truthy(vim.tbl_contains(comments, "title  x"), vim.inspect(comments))
+  truthy(vim.tbl_contains(comments, "note   a # b"), vim.inspect(comments))
+  truthy(not table.concat(comments, "\n"):find("only a comment", 1, true))
+
+  local flow = markdown.render({ "---", 'tags: ["a,b", c]', "---" }, { width = 60, reflow = true })
+  truthy(flow[2]:find("\194\160a,b\194\160", 1, true), flow[2])
+  truthy(flow[2]:find("\194\160c\194\160", 1, true), flow[2])
+
+  local escapes = markdown.render({ "---", 'title: "a\\nb"', "other: 'it''s'", "tab: \"x\\ty\"", "---" }, { width = 60, reflow = true })
+  local all = table.concat(escapes, "\n")
+  truthy(all:find("it's", 1, true), all)
+  truthy(all:find("x", 1, true) and all:find("y", 1, true), all)
+  truthy(all:find("a", 1, true) and all:find("b", 1, true), all)
+end)

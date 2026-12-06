@@ -1257,19 +1257,101 @@ local function front_matter_end(lines)
   return close
 end
 
+local function strip_comment(value)
+  local out, quote, i = {}, nil, 1
+  while i <= #value do
+    local c = value:sub(i, i)
+    if quote then
+      out[#out + 1] = c
+      if c == "\\" and quote == '"' and i < #value then
+        i = i + 1
+        out[#out + 1] = value:sub(i, i)
+      elseif c == quote then
+        quote = nil
+      end
+    elseif c == '"' or c == "'" then
+      quote = c
+      out[#out + 1] = c
+    elseif c == "#" and (i == 1 or value:sub(i - 1, i - 1):match("%s")) then
+      break
+    else
+      out[#out + 1] = c
+    end
+    i = i + 1
+  end
+  return vim.trim(table.concat(out))
+end
+
 local function unquote(value)
   value = vim.trim(value)
   local quote = value:sub(1, 1)
-  if #value >= 2 and (quote == '"' or quote == "'") and value:sub(-1) == quote then
-    value = value:sub(2, -2):gsub("\\" .. quote, quote)
+  if #value < 2 or (quote ~= '"' and quote ~= "'") or value:sub(-1) ~= quote then
+    return value
   end
-  return value
+  value = value:sub(2, -2)
+  if quote == "'" then
+    return (value:gsub("''", "'"))
+  end
+  local out, i = {}, 1
+  while i <= #value do
+    local c = value:sub(i, i)
+    if c ~= "\\" then
+      out[#out + 1] = c
+      i = i + 1
+    else
+      local n = value:sub(i + 1, i + 1)
+      if n == "n" then
+        out[#out + 1], i = "\n", i + 2
+      elseif n == "t" then
+        out[#out + 1], i = "\t", i + 2
+      elseif n == "r" then
+        out[#out + 1], i = "\r", i + 2
+      elseif n == '"' or n == "\\" then
+        out[#out + 1], i = n, i + 2
+      elseif n == "u" then
+        local hex = value:sub(i + 2, i + 5):match("^%x%x%x%x$")
+        if hex then
+          out[#out + 1], i = vim.fn.nr2char(tonumber(hex, 16), 1), i + 6
+        else
+          out[#out + 1], i = n, i + 2
+        end
+      else
+        out[#out + 1], i = n ~= "" and n or "\\", i + (n ~= "" and 2 or 1)
+      end
+    end
+  end
+  return table.concat(out)
+end
+
+local function decode_scalar(value)
+  return unquote(strip_comment(value))
 end
 
 local function split_list(value)
-  local items = {}
-  for item in value:gmatch("[^,]+") do
-    items[#items + 1] = unquote(item)
+  local items, current, quote, i = {}, {}, nil, 1
+  while i <= #value do
+    local c = value:sub(i, i)
+    if quote then
+      current[#current + 1] = c
+      if c == "\\" and quote == '"' and i < #value then
+        i = i + 1
+        current[#current + 1] = value:sub(i, i)
+      elseif c == quote then
+        quote = nil
+      end
+    elseif c == '"' or c == "'" then
+      quote = c
+      current[#current + 1] = c
+    elseif c == "," then
+      items[#items + 1] = decode_scalar(table.concat(current))
+      current = {}
+    else
+      current[#current + 1] = c
+    end
+    i = i + 1
+  end
+  if #current > 0 then
+    items[#items + 1] = decode_scalar(table.concat(current))
   end
   return items
 end
@@ -1282,18 +1364,54 @@ local function properties(lines, last)
     if key then
       current = { key = key, items = {} }
       props[#props + 1] = current
-      if value:match("^%[.*%]$") then
+      local indicator = value:match("^([|>])([%+%-]?%d*)$") or value:match("^([|>])(%d*[%+%-]?)$")
+      if indicator then
+        local j, indent, raw = i + 1, nil, {}
+        while j < last do
+          local l = lines[j]
+          if l:match("^%s*$") then
+            raw[#raw + 1] = ""
+            j = j + 1
+          else
+            local lead = #l:match("^ *")
+            if lead == 0 then
+              break
+            end
+            indent = math.min(indent or lead, lead)
+            raw[#raw + 1] = l
+            j = j + 1
+          end
+        end
+        for k = #raw, 1, -1 do
+          if raw[k] ~= "" then
+            break
+          end
+          raw[k] = nil
+        end
+        for k, l in ipairs(raw) do
+          raw[k] = l:sub((indent or 0) + 1)
+        end
+        if indicator == "|" then
+          current.items, current.literal = raw, true
+        else
+          current.items = { table.concat(raw, " ") }
+        end
+        i = j - 1
+      elseif value:match("^%[.*%]$") then
         current.items = split_list(value:sub(2, -2))
-      elseif value ~= "" then
-        current.items[1] = unquote(value)
+      else
+        local scalar = decode_scalar(value)
+        if scalar ~= "" then
+          current.items[1] = scalar
+        end
       end
     else
       local item = line:match("^%s*%-%s+(.-)%s*$")
       if current then
         if item then
-          current.items[#current.items + 1] = unquote(item)
+          current.items[#current.items + 1] = decode_scalar(item)
         elseif vim.trim(line) ~= "" and line:match("^%s+") then
-          current.items[#current.items + 1] = unquote(vim.trim(line))
+          current.items[#current.items + 1] = decode_scalar(vim.trim(line))
         end
       end
     end
@@ -1324,6 +1442,15 @@ local function property_rows(lines, last, src, max)
       rest_prefix = { (" "):rep(key_col) }
     end
     local pill = prop.key:lower() == "tags" or prop.key:lower() == "tag"
+    if prop.literal then
+      for idx, item in ipairs(prop.items) do
+        local wrapped = wrap({ { item, hl = { "DocviewPropertyValue" } } }, math.max(4, value_width), src)
+        for k, row in ipairs(wrapped) do
+          table.insert(row, 1, (idx == 1 and k == 1) and first_prefix or rest_prefix)
+          rows[#rows + 1] = row
+        end
+      end
+    else
     local segs = {}
     for k, item in ipairs(prop.items) do
       if k > 1 then
@@ -1339,6 +1466,7 @@ local function property_rows(lines, last, src, max)
     for k, row in ipairs(wrapped) do
       table.insert(row, 1, k == 1 and first_prefix or rest_prefix)
       rows[#rows + 1] = row
+    end
     end
   end
   rows[#rows + 1] = { src = src }
