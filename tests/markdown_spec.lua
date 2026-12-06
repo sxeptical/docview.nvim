@@ -558,3 +558,19 @@ test("front matter needs a key before list items", function()
   truthy(not vim.tbl_contains(out, "Properties"), vim.inspect(out))
   truthy(table.concat(out, "\n"):find("a", 1, true))
 end)
+
+test("property values use the normal wrapping for CJK, emoji and long words", function()
+  local lines = {
+    "---",
+    "title: 这是一个很长很长的中文标题值需要换行显示干净",
+    "url: https://example.com/a/very/long/address/that/never/ends/and/keeps/going",
+    "emoji: 😀😀😀😀😀😀😀😀😀😀😀😀",
+    "averyveryverylongpropertykeynamethatdoesnotfit: x",
+    "---",
+  }
+  for _, width in ipairs({ 20, 40, 60 }) do
+    for _, line in ipairs(markdown.render(lines, { width = width, reflow = true })) do
+      truthy(vim.fn.strdisplaywidth(line) <= width, ("width %d: %q (%d)"):format(width, line, vim.fn.strdisplaywidth(line)))
+    end
+  end
+end)

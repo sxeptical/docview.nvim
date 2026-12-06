@@ -1311,63 +1311,34 @@ local function property_rows(lines, last, src, max)
   local key_col = key_width + 2
   local rows = { { { "Properties", hl = { "DocviewProperty", "DocviewHeadingBold" } }, src = src } }
   for _, prop in ipairs(props) do
-    local row = { { prop.key .. (" "):rep(key_width - width(prop.key) + 2), hl = { "DocviewPropertyKey" } }, src = src }
-    rows[#rows + 1] = row
-    local col = key_col
-    local function newline()
-      row = { { (" "):rep(key_col), hl = { "DocviewPropertyKey" } }, src = src }
-      rows[#rows + 1] = row
-      col = key_col
-    end
-    local function chunk(text, hl)
-      local w = width(text)
-      if col > key_col and col + w > max then
-        newline()
+    local first_prefix, rest_prefix
+    local value_width = max - key_col
+    if value_width < 4 then
+      -- A key wider than the window: it gets its own wrapped rows, values below.
+      for _, row in ipairs(wrap({ { prop.key, hl = { "DocviewPropertyKey" } } }, max, src)) do
+        rows[#rows + 1] = row
       end
-      row[#row + 1] = { text, hl = hl }
-      col = col + w
+      first_prefix, rest_prefix, value_width = { "  " }, { "  " }, max - 2
+    else
+      first_prefix = { prop.key .. (" "):rep(key_width - width(prop.key) + 2), hl = { "DocviewPropertyKey" } }
+      rest_prefix = { (" "):rep(key_col) }
     end
     local pill = prop.key:lower() == "tags" or prop.key:lower() == "tag"
+    local segs = {}
     for k, item in ipairs(prop.items) do
-      if pill then
-        local text = "\194\160" .. unquote(item):gsub("^#", "") .. "\194\160"
-        if col > key_col and col + 1 + width(text) > max then
-          newline()
-        end
-        if col > key_col then
-          row[#row + 1] = { " " }
-          col = col + 1
-        end
-        chunk(text, { "DocviewTag" })
-      else
-        local text = unquote(item)
-        if col > key_col then
-          if col + 2 + #text <= max then
-            row[#row + 1] = { "  " }
-            col = col + 2
-          elseif col + 1 + #text <= max then
-            row[#row + 1] = { " " }
-            col = col + 1
-          end
-        end
-        if col + #text <= max then
-          chunk(text, { "DocviewPropertyValue" })
-        else
-          local first = true
-          for word in text:gmatch("%S+") do
-            if not first then
-              if col + 1 + #word <= max then
-                row[#row + 1] = { " " }
-                col = col + 1
-              else
-                newline()
-              end
-            end
-            chunk(word, { "DocviewPropertyValue" })
-            first = false
-          end
-        end
+      if k > 1 then
+        segs[#segs + 1] = { pill and " " or "  " }
       end
+      if pill then
+        segs[#segs + 1] = { "\194\160" .. unquote(item):gsub("^#", "") .. "\194\160", hl = { "DocviewTag" } }
+      else
+        segs[#segs + 1] = { unquote(item), hl = { "DocviewPropertyValue" } }
+      end
+    end
+    local wrapped = wrap(segs, math.max(4, value_width), src)
+    for k, row in ipairs(wrapped) do
+      table.insert(row, 1, k == 1 and first_prefix or rest_prefix)
+      rows[#rows + 1] = row
     end
   end
   rows[#rows + 1] = { src = src }
