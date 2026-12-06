@@ -1553,23 +1553,47 @@ local function property_rows(lines, last, src, max)
           rows[#rows + 1] = row
         end
       end
-    else
-    local segs = {}
-    for k, item in ipairs(prop.items) do
-      if k > 1 then
-        segs[#segs + 1] = { pill and " " or "  " }
+    elseif pill then
+      local row = { first_prefix, src = src }
+      rows[#rows + 1] = row
+      local col = width(first_prefix[1])
+      local function newrow(prefix)
+        row = { { prefix }, src = src }
+        rows[#rows + 1] = row
+        col = width(prefix)
       end
-      if pill then
-        segs[#segs + 1] = { "\194\160" .. unquote(item):gsub("^#", "") .. "\194\160", hl = { "DocviewTag" } }
-      else
+      for k, item in ipairs(prop.items) do
+        local chunk = "\194\160" .. unquote(item):gsub("^#", "") .. "\194\160"
+        local w = width(chunk)
+        if k > 1 then
+          if col > 0 and col + 1 + w > max then
+            newrow("")
+          else
+            row[#row + 1] = { " " }
+            col = col + 1
+          end
+        end
+        if col > 0 and w > value_width and w <= max then
+          newrow("")
+        elseif col > 0 and col + w > max then
+          newrow(rest_prefix[1])
+        end
+        row[#row + 1] = { chunk, hl = { "DocviewTag" } }
+        col = col + w
+      end
+    else
+      local segs = {}
+      for k, item in ipairs(prop.items) do
+        if k > 1 then
+          segs[#segs + 1] = { "  " }
+        end
         segs[#segs + 1] = { unquote(item), hl = { "DocviewPropertyValue" } }
       end
-    end
-    local wrapped = wrap(segs, math.max(4, value_width), src)
-    for k, row in ipairs(wrapped) do
-      table.insert(row, 1, k == 1 and first_prefix or rest_prefix)
-      rows[#rows + 1] = row
-    end
+      local wrapped = wrap(segs, math.max(4, value_width), src)
+      for k, row in ipairs(wrapped) do
+        table.insert(row, 1, k == 1 and first_prefix or rest_prefix)
+        rows[#rows + 1] = row
+      end
     end
   end
   rows[#rows + 1] = { src = src }

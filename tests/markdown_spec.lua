@@ -721,3 +721,20 @@ test("double-quoted YAML escapes: surrogate pairs, hex, long Unicode and control
   eq("\239\191\189", value('title: "\\uD83D"'))
   eq("\239\191\189", value('title: "\\uDE00"'))
 end)
+
+test("a tag pill is moved, never split, when it does not fit the value column", function()
+  local lines = { "---", "tags: [a, averylongtag14, b]", "---" }
+  for _, width in ipairs({ 20, 40, 60 }) do
+    local out, marks = markdown.render(lines, { width = width, reflow = true })
+    for _, line in ipairs(out) do
+      truthy(vim.fn.strdisplaywidth(line) <= width, ("%d: %q"):format(width, line))
+    end
+    local all = table.concat(out, "\n")
+    truthy(all:find("\194\160averylongtag14\194\160", 1, true), all)
+    for _, m in ipairs(marks) do
+      if not m.line then
+        truthy(m[3] <= #out[m[1] + 1], ("mark past line: %d %d"):format(m[1], m[3]))
+      end
+    end
+  end
+end)
