@@ -768,3 +768,15 @@ test("YAML named escapes in double-quoted values", function()
   eq("\226\128\168", value('"\\L"'))
   eq("\226\128\169", value('"\\P"'))
 end)
+
+test("a pill wider than the window starts at column zero", function()
+  local tag = string.rep("x", 24)
+  local out = markdown.render({ "---", "tags: [" .. tag .. "]", "---" }, { width = 20, reflow = true })
+  local line
+  for _, l in ipairs(out) do
+    if l:find(tag, 1, true) then
+      line = l
+    end
+  end
+  truthy(line and line:sub(1, 2) == "\194\160", vim.inspect(out))
+end)
