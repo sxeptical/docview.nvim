@@ -416,7 +416,7 @@ test("style_markdown = false leaves the Markdown as it is", function()
   eq({}, marks(buf))
 end)
 
-test("styling draws exactly what 7987b33 drew", function()
+test("default styling matches the reviewed golden (H1/H2 differ from 7987b33)", function()
   local lines = canonical.input()
   for _, mode in ipairs({ "show", "edit" }) do
     local got = canonical.capture(style, mode, lines)

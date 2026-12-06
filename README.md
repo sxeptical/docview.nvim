@@ -100,7 +100,7 @@ get an icon, colour and tinted background for all Obsidian types and aliases,
 `[[wiki links]]` and embeds show their display text, inline `#tags` become pills,
 and H1/H2 headings get a bold face and space above them. GitHub's
 `NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION` keep their colours. Set
-`markdown.obsidian = false` for the previous plain rendering, and
+`markdown.obsidian = false` for the previous plain rendering, byte-for-byte, and
 `markdown.icons = "nerd"` for Nerd Font callout icons. Edit mode still shows the
 Markdown itself (with its markup concealed except on the cursor line).
 

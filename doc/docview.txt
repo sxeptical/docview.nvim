@@ -191,7 +191,7 @@ callouts (`> [!tip]`) get an icon, colour and tinted background for all
 Obsidian types and aliases, `[[wiki links]]` and embeds show their display
 text, inline `#tags` become pills, and H1/H2 headings are bold with space
 above. GitHub's NOTE/TIP/IMPORTANT/WARNING/CAUTION keep their colours.
-`markdown.obsidian = false` restores the plain rendering and
+`markdown.obsidian = false` restores the previous plain rendering byte-for-byte and
 `markdown.icons = "nerd"` uses Nerd Font callout icons. Editing still shows
 the Markdown, concealing its markup except on the cursor's line.
 
