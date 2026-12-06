@@ -351,34 +351,84 @@ test("a handler added after docview does not also read a document", function()
 end)
 
 test("the plugin defines its commands and DocviewPage passes a page", function()
-  local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+  local root = vim.env.DOCVIEW_ROOT
+  if not root or root == "" then
+    root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+  end
   local old = vim.g.loaded_docview
   vim.g.loaded_docview = nil
   local ok, err = pcall(function()
     dofile(root .. "/plugin/docview.lua")
     local cmds = vim.api.nvim_get_commands({})
     local want = {
-      DocviewOpen = { nargs = "0" },
-      DocviewReload = { nargs = "0" },
-      DocviewInfo = { nargs = "0" },
-      DocviewEdit = { nargs = "0" },
-      DocviewHistory = { nargs = "?", complete = "file" },
-      DocviewToggle = { nargs = "0" },
-      DocviewPage = { nargs = "?" },
-      DocviewClearCache = { nargs = "0", bang = true },
-      DocviewCleanCache = { nargs = "0" },
+      DocviewOpen = { nargs = "0", desc = "Open the current document in its default application" },
+      DocviewReload = { nargs = "0", desc = "Re-convert the current document" },
+      DocviewInfo = { nargs = "0", desc = "Show which converter rendered the current document" },
+      DocviewEdit = { nargs = "0", desc = "Edit the current document as Markdown (Word, ODT, RTF) or CSV (Excel)" },
+      DocviewHistory = { nargs = "?", complete = "file", desc = "Earlier versions of a document: open, compare or restore them" },
+      DocviewToggle = { nargs = "0", desc = "Switch between page images and text" },
+      DocviewPage = { nargs = "?", desc = "Go to a page of the current document; without a number, it asks for one" },
+      DocviewClearCache = { nargs = "0", bang = true, desc = "Clean up old cached pages and backups now; with ! delete all cached pages not in use" },
+      DocviewCleanCache = { nargs = "0", desc = "Deprecated: use :DocviewClearCache" },
     }
     for name, spec in pairs(want) do
       truthy(cmds[name], name .. " is defined")
       eq(spec.nargs, cmds[name].nargs, name)
       eq(spec.complete, cmds[name].complete, name)
       eq(spec.bang or false, cmds[name].bang, name)
+      -- Lua callbacks expose their description as the definition (:command, palettes).
+      eq(spec.desc, cmds[name].definition, name)
     end
     pages_buffer()
     vim.cmd("DocviewPage 3")
     eq(5, vim.api.nvim_win_get_cursor(0)[1])
   end)
   vim.g.loaded_docview = old
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+test("a command argument with a newline reaches the function intact", function()
+  local history = require("docview.history")
+  local old_pick = history.pick
+  local got
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(buf)
+  local name = "/tmp/docview-a\nb.txt"
+  pcall(vim.api.nvim_buf_set_name, buf, name)
+  local ok, err = pcall(function()
+    history.pick = function(args)
+      got = args
+    end
+    vim.cmd("DocviewHistory %")
+    eq(name, got)
+  end)
+  history.pick = old_pick
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+test("a document left out of extensions is left to the zip plugin", function()
+  skip_unless("unzip", "zip")
+  local dir = tempdir()
+  local file = dir .. "/late.docx"
+  make_zip(file, { ["marker.txt"] = "UNIQUE-CONTENT" })
+  local defaults = { "pdf", "docx", "doc", "odt", "rtf", "epub", "pptx", "xlsx" }
+  local old = vim.deepcopy(docview.config.extensions)
+  local ok, err = pcall(function()
+    docview.setup({ extensions = defaults })
+    -- zipPlugin sourced after docview, then documents are dropped from extensions.
+    local zip = vim.env.VIMRUNTIME .. "/plugin/zipPlugin.vim"
+    truthy(vim.fn.filereadable(zip) == 1, zip)
+    vim.cmd("source " .. vim.fn.fnameescape(zip))
+    docview.setup({ extensions = { "pdf" } })
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    local text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    truthy(text:find("UNIQUE-CONTENT", 1, true), "the document was listed as a zip instead of read raw")
+  end)
+  docview.setup({ extensions = old })
   if not ok then
     error(err, 0)
   end

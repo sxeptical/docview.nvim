@@ -5,7 +5,7 @@ local M = {}
 
 local api = vim.api
 
--- The defaults are documented in doc/docview.txt (and mirrored in README.md).
+-- The options are documented in doc/docview.txt and README.md.
 M.config = {
   extensions = { "pdf", "docx", "doc", "odt", "rtf", "epub", "pptx", "xlsx" },
   pdf_layout = true,
@@ -83,7 +83,6 @@ for _, name in ipairs({
   "reload",
   "info",
   "install_hint",
-  "clear_cache",
 }) do
   M[name] = forward(name)
 end
@@ -245,6 +244,14 @@ function M.register()
   local file_pattern = #alternatives == 1 and ("*." .. alternatives[1])
     or ("*.{" .. table.concat(alternatives, ",") .. "}")
   claim(patterns)
+  api.nvim_create_autocmd("SourcePost", {
+    group = group,
+    pattern = "*zipPlugin.vim",
+    desc = "docview: take documents back from the zip plugin",
+    callback = function()
+      claim(patterns)
+    end,
+  })
   api.nvim_create_autocmd("BufReadCmd", {
     group = group,
     pattern = file_pattern,
