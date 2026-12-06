@@ -1749,11 +1749,8 @@ function blocks(lines, base, max, opts, depth)
       i = pipe_end + 1
     elseif first == 62 and obsidian and callout_of(line) then
       local kind, _, rest = callout_of(line)
-      local group = callout_groups[kind]
-      if not group then
-        group, kind = "Note", "note"
-      end
-      local title = rest ~= "" and rest or (callout_groups[kind] and title_of(kind) or "Note")
+      local group = callout_groups[kind] or "Note"
+      local title = rest ~= "" and rest or title_of(kind)
       local fg, bg = "DocviewCallout" .. group, "DocviewCallout" .. group .. "Bg"
       local body = {}
       i = i + 1

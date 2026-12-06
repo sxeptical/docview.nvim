@@ -409,7 +409,9 @@ test("callout types, aliases, folding, custom titles and unknown types", functio
   eq("✦ Example", first({ "> [!example]" }))
   eq("✎ Cite", first({ "> [!cite]" }))
   eq("✦ Mine", first({ "> [!tip] Mine" }))
-  eq("✎ Note", first({ "> [!nonsense]" }))
+  eq("✎ Nonsense", first({ "> [!nonsense]" }))
+  eq("✎ Mycustom", first({ "> [!mycustom]" }))
+  eq("✎ Mine", first({ "> [!mycustom] Mine" }))
 end)
 
 test("a callout inside a list keeps its bullet", function()

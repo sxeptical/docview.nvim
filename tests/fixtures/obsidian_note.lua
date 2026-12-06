@@ -27,7 +27,7 @@ M.rendered = {
   "",
   "More body.",
   "",
-  "✎ Note",
+  "✎ Unknown",
   "",
   "Unknown body.",
   "",
