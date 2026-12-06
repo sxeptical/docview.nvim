@@ -677,3 +677,16 @@ test("obsidian=false keeps CRLF and BOM exactly as 64b68bc did", function()
     r({ "---\r", "title: x\r", "---\r", "body\r" }))
   eq({ "\239\187\191--- title: x", "──────────────────" }, r({ "\239\187\191---", "title: x", "---" }))
 end)
+
+test("comments are stripped before flow lists and block scalar detection", function()
+  local flow = markdown.render({ "---", "tags: [a, b] # end", "---" }, { width = 60, reflow = true })
+  truthy(flow[2]:find("\194\160a\194\160", 1, true), flow[2])
+  truthy(flow[2]:find("\194\160b\194\160", 1, true), flow[2])
+  truthy(not table.concat(flow, "\n"):find("end", 1, true))
+
+  local literal = markdown.render({ "---", "description: | # comment", "  one", "---" }, { width = 60, reflow = true })
+  truthy(vim.tbl_contains(literal, "description  one"), vim.inspect(literal))
+
+  local folded = markdown.render({ "---", "description: >- # c", "  one", "  two", "---" }, { width = 60, reflow = true })
+  truthy(vim.tbl_contains(folded, "description  one two"), vim.inspect(folded))
+end)

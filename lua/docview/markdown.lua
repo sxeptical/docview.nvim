@@ -1420,6 +1420,7 @@ local function properties(lines, last)
     if key then
       current = { key = key, items = {} }
       props[#props + 1] = current
+      value = strip_comment(value)
       local indicator = value:match("^([|>])([%+%-]?%d*)$") or value:match("^([|>])(%d*[%+%-]?)$")
       if indicator then
         local j, indent, raw = i + 1, nil, {}
