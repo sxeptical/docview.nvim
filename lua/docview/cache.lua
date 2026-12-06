@@ -23,22 +23,6 @@ local function stat(path)
   return vim.uv.fs_stat(path)
 end
 
--- The first line of a file, as readfile()[1] would give it, and the file's size; nil when
--- it can't be read. Opening it directly is much cheaper than filereadable() and readfile()
--- on every folder, and reading all of it gives the size, so it need not be stat'ed too.
-local function read_first_line(path)
-  local fd = io.open(path, "rb")
-  if not fd then
-    return nil
-  end
-  local data = fd:read("*a")
-  fd:close()
-  if not data then
-    return nil
-  end
-  return data:match("^[^\n]*"), #data
-end
-
 -- The next entry of a scandir handle, with the type vim.fs.dir would give ("unknown" when
 -- the filesystem leaves it out and lstat can't tell).
 local function next_entry(handle, dir)
@@ -74,12 +58,13 @@ function dir_size(dir, depth)
   return total
 end
 
-local remove_tree ---@type fun(dir: string, depth: integer): number
+local remove_tree ---@type fun(dir: string, depth: integer): number, boolean
 
--- Deletes a folder and everything in it, returning the size of its files (to `depth`
--- levels, as dir_size counts them). One pass, instead of sizing and then deleting.
+-- Deletes a folder and everything in it, returning the size of the files it removed (to
+-- `depth` levels, as dir_size counts them) and whether it removed anything at all: a
+-- folder that someone else deleted meanwhile must not be reported as freed.
 function remove_tree(dir, depth)
-  local total = 0
+  local total, removed = 0, false
   local handle = vim.uv.fs_scandir(dir)
   while handle do
     local name, kind = next_entry(handle, dir)
@@ -88,18 +73,28 @@ function remove_tree(dir, depth)
     end
     local full = dir .. "/" .. name
     if kind == "directory" then
-      total = total + remove_tree(full, depth > 1 and depth - 1 or 0)
-      vim.uv.fs_rmdir(full)
+      local sub_total, sub_removed = remove_tree(full, depth > 1 and depth - 1 or 0)
+      total = total + sub_total
+      removed = removed or sub_removed
+      if vim.uv.fs_rmdir(full) then
+        removed = true
+      end
     else
+      local size = 0
       if depth > 0 and kind == "file" then
         local st = stat(full)
-        total = total + (st and st.size or 0)
+        size = st and st.size or 0
       end
-      vim.uv.fs_unlink(full)
+      if vim.uv.fs_unlink(full) then
+        total = total + size
+        removed = true
+      end
     end
   end
-  vim.uv.fs_rmdir(dir)
-  return total
+  if vim.uv.fs_rmdir(dir) then
+    removed = true
+  end
+  return total, removed
 end
 
 --- The folder name of one version of `path`, from its stat `st`: "<path hash>-<version
@@ -161,13 +156,17 @@ function M.prune(on_done)
   local root = M.root()
 
   local function remove_dir(dir)
-    report.freed = report.freed + remove_tree(dir, 20)
-    report.documents = report.documents + 1
+    local freed, removed = remove_tree(dir, 20)
+    report.freed = report.freed + freed
+    if removed then
+      report.documents = report.documents + 1
+    end
   end
   local function remove_file(file, st)
-    report.freed = report.freed + (st and st.size or 0)
-    report.files = report.files + 1
-    vim.fn.delete(file)
+    if vim.uv.fs_unlink(file) then
+      report.freed = report.freed + (st and st.size or 0)
+      report.files = report.files + 1
+    end
   end
 
   local ticks = 0
@@ -202,10 +201,16 @@ function M.prune(on_done)
             remove = dpi and tonumber(dpi) ~= base
           end
           if remove then
-            report.freed = report.freed + fst.size
-            report.files = report.files + 1
-            vim.fn.delete(r.dir .. "/" .. f.name)
-            deleted = true
+            local full = r.dir .. "/" .. f.name
+            if vim.uv.fs_unlink(full) then
+              report.freed = report.freed + fst.size
+              report.files = report.files + 1
+              deleted = true
+            else
+              -- Gone meanwhile (do not count it) or still there (it still counts).
+              local again = vim.uv.fs_lstat(full)
+              total = total + (again and again.size or 0)
+            end
           else
             total = total + (fst and fst.size or 0)
           end
@@ -248,7 +253,33 @@ function M.prune(on_done)
     end
     stopped = true
     waiting = nil
-    vim.notify("docview: cache cleanup failed: " .. tostring(err), vim.log.levels.WARN)
+    local message = "docview: cache cleanup failed: " .. tostring(err)
+    vim.schedule(function()
+      vim.notify(message, vim.log.levels.WARN)
+    end)
+  end
+
+  -- A filesystem callback's body and its way out. An error in the body fails the cleanup
+  -- and finishes this item, so one bad callback can never leave the batch, or `waiting`,
+  -- stuck. The body calls `finish()` when its chain is done.
+  local function guarded(done)
+    local finished = false
+    local function finish()
+      if not finished then
+        finished = true
+        done()
+      end
+    end
+    local function safe(fn)
+      return function(...)
+        local ok, err = pcall(fn, ...)
+        if not ok then
+          fail(err)
+          finish()
+        end
+      end
+    end
+    return safe, finish
   end
 
   -- Runs `start(item, done)` for each item, `concurrency` at a time, and resumes the walk
@@ -317,23 +348,24 @@ function M.prune(on_done)
 
     -- Read each folder's source: it names the document and gives the file's own size.
     fetch(folders, 16, function(r, done)
-      vim.uv.fs_open(r.dir .. "/source", "r", 438, function(_, fd)
+      local safe, finish = guarded(done)
+      vim.uv.fs_open(r.dir .. "/source", "r", 438, safe(function(_, fd)
         if not fd then
-          return done()
+          return finish()
         end
-        vim.uv.fs_fstat(fd, function(_, st)
+        vim.uv.fs_fstat(fd, safe(function(_, st)
           local size = st and st.size or 0
-          vim.uv.fs_read(fd, size, 0, function(_, data)
-            vim.uv.fs_close(fd, function()
+          vim.uv.fs_read(fd, size, 0, safe(function(_, data)
+            vim.uv.fs_close(fd, safe(function()
               if data then
                 r.source = data:match("^[^\n]*")
                 r.source_size = size
               end
-              done()
-            end)
-          end)
-        end)
-      end)
+              finish()
+            end))
+          end))
+        end))
+      end))
     end)
 
     -- A folder whose source is a different document (or unreadable) is stale already;
@@ -353,10 +385,11 @@ function M.prune(on_done)
     end
 
     fetch(stats, 32, function(r, done)
-      vim.uv.fs_stat(r.source, function(_, st)
+      local safe, finish = guarded(done)
+      vim.uv.fs_stat(r.source, safe(function(_, st)
         r.doc = st
-        done()
-      end)
+        finish()
+      end))
     end)
 
     local listings = {}
@@ -370,7 +403,8 @@ function M.prune(on_done)
 
     -- List what is still current, then stat its files (their sizes and times).
     fetch(listings, 16, function(r, done)
-      vim.uv.fs_scandir(r.dir, function(_, handle)
+      local safe, finish = guarded(done)
+      vim.uv.fs_scandir(r.dir, safe(function(_, handle)
         r.files = {}
         while handle do
           local name, kind = vim.uv.fs_scandir_next(handle)
@@ -383,8 +417,8 @@ function M.prune(on_done)
           end
           r.files[#r.files + 1] = { name = name, kind = kind }
         end
-        done()
-      end)
+        finish()
+      end))
     end)
 
     local files = {}
@@ -396,13 +430,15 @@ function M.prune(on_done)
       end
     end
     fetch(files, 32, function(item, done)
-      vim.uv.fs_lstat(item.r.dir .. "/" .. item.f.name, function(_, st)
+      local safe, finish = guarded(done)
+      vim.uv.fs_lstat(item.r.dir .. "/" .. item.f.name, safe(function(_, st)
         item.f.stat = st
-        done()
-      end)
+        finish()
+      end))
     end)
 
-    -- Decide and delete in the order the folders were found.
+    -- Decide and delete: everything that is gone, stale or too old goes first, then the
+    -- folders whose files were listed, in the order they were found.
     for _, dir in ipairs(removals) do
       if not in_use(dir) then
         remove_dir(dir)
@@ -410,11 +446,13 @@ function M.prune(on_done)
       pause()
     end
     for _, r in ipairs(folders) do
-      if in_use(r.dir) then
-        -- It started being shown while the cleanup was running: leave it alone.
-      elseif r.stale or not r.files then
-        remove_dir(r.dir)
+      if r.stale or not r.files then
+        if not in_use(r.dir) then
+          remove_dir(r.dir)
+        end
       else
+        -- A folder that started being shown meanwhile still counts toward the size
+        -- limit (as it did before): the least-recently-used pass below never deletes it.
         local size, deleted = apply_files(r)
         if deleted then
           -- Deleting files touches the folder; put back the time it was last used.
@@ -531,13 +569,17 @@ function M.clear(on_done)
   local report, kept = { freed = 0, documents = 0, files = 0 }, 0
   local function remove(path, kind)
     if kind == "directory" then
-      report.freed = report.freed + remove_tree(path, 20)
-      report.documents = report.documents + 1
+      local freed, removed = remove_tree(path, 20)
+      report.freed = report.freed + freed
+      if removed then
+        report.documents = report.documents + 1
+      end
     else
       local st = stat(path)
-      report.freed = report.freed + (st and st.size or 0)
-      report.files = report.files + 1
-      vim.fn.delete(path)
+      if vim.uv.fs_unlink(path) then
+        report.freed = report.freed + (st and st.size or 0)
+        report.files = report.files + 1
+      end
     end
   end
   if vim.fn.isdirectory(root) == 1 then

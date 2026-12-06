@@ -320,3 +320,135 @@ test("prune finishes when a folder's files can't be read", function()
   eq(1, calls)
   eq(1, vim.fn.isdirectory(dir))
 end)
+
+-- Starts a prune on a folder and hands back what it asked the disk for, so a test can
+-- make something happen while those requests are in flight.
+local function stalled_prune(name, stub)
+  local file = tempdir() .. "/" .. name .. ".pdf"
+  touch(file)
+  local dir = doc_dir(file)
+  local real, pending = vim.uv[stub], {}
+  vim.uv[stub] = function(a, b, c, cb)
+    pending[#pending + 1] = { a, b, c, cb }
+  end
+  local calls, report
+  cache.prune(function(r)
+    calls, report = (calls or 0) + 1, r
+  end)
+  return {
+    dir = dir,
+    pending = pending,
+    real = real,
+    release = function()
+      for _, p in ipairs(pending) do
+        real(p[1], p[2], p[3], p[4])
+      end
+    end,
+    wait = function()
+      local ok, err = pcall(vim.wait, 5000, function()
+        return calls ~= nil
+      end)
+      vim.uv[stub] = real
+      assert(ok, err)
+      return calls, report
+    end,
+  }
+end
+
+test("a cleanup that fails is reported and does not block later ones", function()
+  local module = package.loaded["docview.cache"]
+  package.loaded["docview.cache"] = nil
+  local fresh = require("docview.cache")
+  local ok, err = pcall(function()
+    vim.fn.delete(fresh.root(), "rf")
+    local file = tempdir() .. "/boom.pdf"
+    touch(file)
+    local dir = fresh.root() .. "/" .. fresh.version_name(file, vim.uv.fs_stat(file))
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ file }, dir .. "/source")
+    local real_read, calls = vim.uv.fs_read, 0
+    vim.uv.fs_read = function(_, _, _, cb)
+      cb(nil, {}) -- a value that makes the callback body throw
+    end
+    local seen = notifications(function()
+      fresh.prune(function()
+        calls = calls + 1
+      end)
+      vim.wait(300)
+    end)
+    vim.uv.fs_read = real_read
+    eq(0, calls, "the failed cleanup does not claim to be done")
+    truthy(#seen > 0, "the failure is reported")
+    truthy(seen[1].msg:find("cache cleanup failed", 1, true), seen[1].msg)
+    calls = 0
+    fresh.prune(function()
+      calls = calls + 1
+    end)
+    vim.wait(5000, function()
+      return calls > 0
+    end)
+    eq(1, calls, "a later cleanup still runs")
+  end)
+  package.loaded["docview.cache"] = module
+  assert(ok, err)
+end)
+
+test("a folder that starts being shown mid-prune still counts toward the limit", function()
+  vim.fn.delete(cache.root(), "rf")
+  local cfg = require("docview").config.cache
+  local old_limit, now = cfg.max_size_mb, os.time()
+  local function folder(name, bytes, age)
+    local file = tempdir() .. "/" .. name .. ".pdf"
+    touch(file)
+    local dir = doc_dir(file)
+    write_bytes(dir .. "/page-0001-" .. require("docview").config.pages.dpi .. ".png", bytes)
+    vim.uv.fs_utime(dir, now - age, now - age)
+    return dir
+  end
+  local a, b = folder("a", 1000, 120), folder("b", 100, 60)
+  cfg.max_size_mb = 500 / 1024 / 1024
+  local run = stalled_prune("shown", "fs_read")
+  local ok, err = pcall(function()
+    local ready = vim.wait(5000, function()
+      return #run.pending >= 3
+    end)
+    truthy(ready, "the batch is in flight")
+    pages.state[-1] = { dir = a } -- starts being shown while the prune reads
+    run.release()
+  end)
+  local calls, report
+  if ok then
+    calls, report = run.wait()
+  end
+  vim.uv.fs_read = run.real
+  pages.state[-1] = nil
+  cfg.max_size_mb = old_limit
+  assert(ok, err)
+  eq(1, calls)
+  truthy(report, "a report")
+  eq(1, vim.fn.isdirectory(a), "the folder being shown is kept")
+  eq(0, vim.fn.isdirectory(b), "its size still pushed the cache over the limit")
+end)
+
+test("a folder removed while pruning is not reported as removed", function()
+  vim.fn.delete(cache.root(), "rf")
+  local run = stalled_prune("gone", "fs_open")
+  local ok, err = pcall(function()
+    local ready = vim.wait(5000, function()
+      return #run.pending > 0
+    end)
+    truthy(ready, "the batch is in flight")
+    vim.fn.delete(run.dir, "rf") -- someone else removes it meanwhile
+    run.release()
+  end)
+  local calls, report
+  if ok then
+    calls, report = run.wait()
+  end
+  vim.uv.fs_open = run.real
+  assert(ok, err)
+  eq(1, calls)
+  truthy(report, "a report")
+  eq(0, report.documents)
+  eq(0, report.freed)
+end)
