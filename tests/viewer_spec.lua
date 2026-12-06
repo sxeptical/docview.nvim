@@ -319,3 +319,67 @@ test("goto_page says what went wrong", function()
   eq(vim.log.levels.WARN, seen[1].level)
   truthy(seen[1].msg:find("no page headers", 1, true), seen[1].msg)
 end)
+
+test("a handler added after docview does not also read a document", function()
+  local dir = tempdir()
+  local file = dir .. "/late.docx"
+  vim.fn.writefile({ "x" }, file)
+  local old = docview.converters.docx
+  docview.converters.docx = {
+    { name = "test", ft = "text", available = function() return true end, run = function() return "DOC" end },
+  }
+  local ok, err = pcall(function()
+    docview.register()
+    -- Like zipPlugin, sourced after docview, for the same documents.
+    local late = vim.api.nvim_create_autocmd("BufReadCmd", {
+      pattern = "*.docx",
+      callback = function()
+        vim.api.nvim_buf_set_lines(0, -1, -1, false, { "ZIP" })
+      end,
+    })
+    local edited, edit_err = pcall(vim.cmd, "edit " .. vim.fn.fnameescape(file))
+    pcall(vim.api.nvim_del_autocmd, late)
+    if not edited then
+      error(edit_err, 0)
+    end
+    eq({ "DOC" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  end)
+  docview.converters.docx = old
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+test("the plugin defines its commands and DocviewPage passes a page", function()
+  local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+  local old = vim.g.loaded_docview
+  vim.g.loaded_docview = nil
+  local ok, err = pcall(function()
+    dofile(root .. "/plugin/docview.lua")
+    local cmds = vim.api.nvim_get_commands({})
+    local want = {
+      DocviewOpen = { nargs = "0" },
+      DocviewReload = { nargs = "0" },
+      DocviewInfo = { nargs = "0" },
+      DocviewEdit = { nargs = "0" },
+      DocviewHistory = { nargs = "?", complete = "file" },
+      DocviewToggle = { nargs = "0" },
+      DocviewPage = { nargs = "?" },
+      DocviewClearCache = { nargs = "0", bang = true },
+      DocviewCleanCache = { nargs = "0" },
+    }
+    for name, spec in pairs(want) do
+      truthy(cmds[name], name .. " is defined")
+      eq(spec.nargs, cmds[name].nargs, name)
+      eq(spec.complete, cmds[name].complete, name)
+      eq(spec.bang or false, cmds[name].bang, name)
+    end
+    pages_buffer()
+    vim.cmd("DocviewPage 3")
+    eq(5, vim.api.nvim_win_get_cursor(0)[1])
+  end)
+  vim.g.loaded_docview = old
+  if not ok then
+    error(err, 0)
+  end
+end)

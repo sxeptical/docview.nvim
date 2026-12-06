@@ -652,4 +652,25 @@ function M.info()
   vim.notify(state.note and (msg .. "\n" .. state.note) or msg)
 end
 
+
+-- Clean up the page cache now; with `bang`, everything not in use afterwards.
+function M.clear_cache(bang)
+  local cache = require("docview.cache")
+  cache.prune(function(pruned)
+    if not bang then
+      return vim.notify("docview: " .. cache.describe(pruned))
+    end
+    cache.clear(function(report, kept)
+      for k, v in pairs(pruned) do
+        report[k] = report[k] + v
+      end
+      local msg = ("docview: cleared %s (%s)"):format(vim.fn.fnamemodify(cache.root(), ":~"), cache.describe(report))
+      if kept > 0 then
+        msg = msg .. ("; kept %d in use (documents on screen or being edited)"):format(kept)
+      end
+      vim.notify(msg)
+    end)
+  end)
+end
+
 return M
