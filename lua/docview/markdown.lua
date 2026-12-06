@@ -393,6 +393,9 @@ end
 
   local pos, nsrc = 1, #src
   local byte, special = string.byte, special_for(opts)
+  if special == SPECIAL_NEW and not src:find("#", 1, true) then
+    special = SPECIAL_OLD
+  end
   while pos <= nsrc do
     -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
     local at = pos
