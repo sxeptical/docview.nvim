@@ -18,7 +18,7 @@ end
 SPECIAL_NEW[35] = true -- #
 
 local function special_for(opts)
-  return (opts and (opts.obsidian or opts.wiki)) and SPECIAL_NEW or SPECIAL_OLD
+  return (opts and opts.obsidian) and SPECIAL_NEW or SPECIAL_OLD
 end
 
 local function space_byte(b)
@@ -393,9 +393,6 @@ end
 
   local pos, nsrc = 1, #src
   local byte, special = string.byte, special_for(opts)
-  if special == SPECIAL_NEW and not src:find("#", 1, true) then
-    special = SPECIAL_OLD
-  end
   while pos <= nsrc do
     -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
     local at = pos
