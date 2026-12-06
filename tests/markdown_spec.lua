@@ -758,3 +758,13 @@ test("a long key does not leave a blank row before a moved pill or an empty valu
     end
   end
 end)
+
+test("YAML named escapes in double-quoted values", function()
+  local function value(v)
+    return markdown.render({ "---", "title: " .. v, "---" }, { width = 100, reflow = true })[2]:gsub("^title%s+", "")
+  end
+  eq("\194\133", value('"\\N"'))
+  eq("\194\160", value('"\\_"'))
+  eq("\226\128\168", value('"\\L"'))
+  eq("\226\128\169", value('"\\P"'))
+end)

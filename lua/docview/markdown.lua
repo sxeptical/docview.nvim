@@ -1378,6 +1378,14 @@ local function unquote(value)
         out[#out + 1], i = "\11", i + 2
       elseif n == "0" then
         out[#out + 1], i = cpchar(0xFFFD), i + 2
+      elseif n == "N" then
+        out[#out + 1], i = cpchar(0x85), i + 2
+      elseif n == "_" then
+        out[#out + 1], i = cpchar(0xA0), i + 2
+      elseif n == "L" then
+        out[#out + 1], i = cpchar(0x2028), i + 2
+      elseif n == "P" then
+        out[#out + 1], i = cpchar(0x2029), i + 2
       elseif n == '"' or n == "\\" or n == "/" then
         out[#out + 1], i = n, i + 2
       elseif n == "x" then
