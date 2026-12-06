@@ -1242,10 +1242,17 @@ local function front_matter_end(lines)
   if not close then
     return
   end
+  local first
   for i = 2, close - 1 do
     if not yaml_line(lines[i]) then
       return
     end
+    if not first and not lines[i]:match("^%s*$") and not lines[i]:match("^%s*#") then
+      first = i
+    end
+  end
+  if first and not lines[first]:match("^[%w_%.%-][%w_%.%- ]*:%s*") then
+    return
   end
   return close
 end
