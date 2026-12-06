@@ -633,3 +633,10 @@ test("obsidian=false reproduces 64b68bc exactly for # inputs", function()
   eq({ "╭───┬───────┬──────╮", "│   │ ####: │ note │", "│   │       │ ]    │", "╰───┴───────┴──────╯" },
     markdown.render({ "||####:|note]|" }, { width = 20, reflow = true, obsidian = false }))
 end)
+
+test("tags need a letter, end before emoji and are not made inside HTML", function()
+  eq("tag😀", shown("#tag😀", { obsidian = true }):gsub("^\194\160", ""):gsub("\194\160😀$", "😀"))
+  eq("#- #_ #/", shown("#- #_ #/", { obsidian = true }))
+  eq('<a href="#x">', shown('<a href="#x">', { obsidian = true }))
+  eq("\194\160tag\194\160", shown("#tag", { obsidian = true }))
+end)

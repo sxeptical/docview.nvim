@@ -168,38 +168,72 @@ end
 --- `opts.reflow`: a line break in the source is just a space.
 --- `opts.html`: tags of HTML are markup too.
 --- A token's `label` is to be shown where its markup would leave nothing to see (pictures).
-local function tag_byte(b)
+local function tag_boundary(b)
   return b and ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
     or b == 95 or b == 45 or b == 47 or b >= 128)
 end
 
--- End of an Obsidian #tag at `pos`, or nil when this # is not one.
+-- The next byte after a character that may be in a tag, and whether it is a letter.
+local function tag_char(s, i)
+  local b = s:byte(i)
+  if not b then
+    return
+  end
+  if b < 128 then
+    if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+      or b == 95 or b == 45 or b == 47 then
+      return i + 1, (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+    end
+    return
+  end
+  local len = b < 0xE0 and 2 or (b < 0xF0 and 3 or 4)
+  if i + len - 1 > #s then
+    return
+  end
+  local cp = b % 32
+  for k = 1, len - 1 do
+    cp = cp * 64 + (s:byte(i + k) % 64)
+  end
+  if cp >= 0x1F000 or (cp >= 0x2000 and cp < 0x2C00) then
+    return
+  end
+  return i + len, cp >= 0xC0
+end
+
+--- End of an Obsidian #tag at `pos`, or nil when this # is not one.
 local function tag_end(src, pos)
   local before = pos > 1 and src:byte(pos - 1)
-  if tag_byte(before) or before == 123 then
+  if tag_boundary(before) or before == 123 then
     return
   end
-  local first = src:byte(pos + 1)
-  if not first or not tag_byte(first) then
-    return
+  local i, letter = pos + 1, false
+  while true do
+    local nxt, is_letter = tag_char(src, i)
+    if not nxt then
+      break
+    end
+    letter = letter or is_letter
+    i = nxt
   end
-  local i = pos + 2
-  while tag_byte(src:byte(i)) do
-    i = i + 1
+  if i == pos + 1 or not letter then
+    return
   end
   local j = pos - 1
-  while j >= 1 and src:byte(j) ~= 32 and src:byte(j) ~= 9 and src:byte(j) ~= 10 do
+  while j >= 1 and src:byte(j) ~= 62 and src:byte(j) ~= 10 do
+    if src:byte(j) == 60 then -- an HTML tag or attribute
+      return
+    end
     j = j - 1
   end
-  if src:sub(j + 1, pos - 1):find("://", 1, true) then
-    return
+  local from = j + 1
+  while from < pos and (src:byte(from) == 32 or src:byte(from) == 9) do
+    from = from + 1
   end
-  if src:sub(pos + 1, i - 1):find("%D") == nil then
+  if src:sub(from, pos - 1):find("://", 1, true) then
     return
   end
   return i - 1
 end
-
 
 function M.inline(src, opts)
   opts = opts or {}
