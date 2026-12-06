@@ -20,6 +20,24 @@ test("csv_to_sheets reads quoted fields across lines and escaped quotes", functi
   eq({ { "a", 'multi\nline "q"', "b" }, { "c" } }, sheets[1].rows)
 end)
 
+test("csv fields with commas, quotes, newlines and empty values round-trip", function()
+  local rows = {
+    { "a,b", 'say "hi"', "" },
+    { "multi\nline", "", "end" },
+  }
+  local lines = { "### Sheet: S" }
+  for _, row in ipairs(rows) do
+    local fields = {}
+    for c, v in ipairs(row) do
+      fields[c] = edit.csv_field(v)
+    end
+    vim.list_extend(lines, vim.split(table.concat(fields, ","), "\n", { plain = true }))
+  end
+  local sheets = edit.csv_to_sheets(lines)
+  eq(rows[1], sheets[1].rows[1])
+  eq(rows[2], sheets[1].rows[2])
+end)
+
 test("csv_to_sheets splits sheets and cleans up their names", function()
   local sheets = edit.csv_to_sheets({
     "### Sheet: a/b",
@@ -37,6 +55,24 @@ end)
 
 test("csv_to_sheets names a sheet without a header", function()
   eq("Sheet1", edit.csv_to_sheets({ "1,2" })[1].name)
+end)
+
+test("csv_to_sheets limits sheet names by characters, not bytes", function()
+  -- Excel counts characters (31 at most), so a name within the limit stays as it is,
+  -- even when it is longer in UTF-8 bytes.
+  local name = string.rep("漢", 20)
+  eq(name, edit.csv_to_sheets({ "### Sheet: " .. name })[1].name)
+  -- A name over the limit is cut to 31 characters, never through a UTF-8 character.
+  local cut = edit.csv_to_sheets({ "### Sheet: " .. string.rep("é", 40) })[1].name
+  eq(string.rep("é", 31), cut)
+  eq(31, vim.fn.strchars(cut))
+  eq(#cut, vim.fn.strchars(cut) * 2)
+  -- The suffix for a repeated name counts characters too.
+  local sheets = edit.csv_to_sheets({
+    "### Sheet: " .. string.rep("é", 31),
+    "### Sheet: " .. string.rep("é", 31),
+  })
+  eq(string.rep("é", 27) .. " (2)", sheets[2].name)
 end)
 
 test("a spreadsheet survives editing as CSV", function()
@@ -106,6 +142,34 @@ test(":w to a folder that doesn't exist reports the error", function()
   end)
   edit.sessions[buf] = nil
   truthy(seen[1].msg:find("not written", 1, true), seen[1].msg)
+end)
+
+test("saving a document whose name is near the file name limit works", function()
+  skip_unless("zip", "unzip")
+  local ooxml = require("docview.ooxml")
+  local dir = tempdir()
+  -- The name fits on disk, but a temporary name made from it plus a suffix would not.
+  local source = dir .. "/" .. string.rep("a", 245) .. ".xlsx"
+  vim.fn.writefile({ "original" }, source)
+  local buf = vim.api.nvim_create_buf(true, false)
+  edit.sessions[buf] = { source = source, ext = "xlsx", fmt = edit.formats.xlsx, dir = dir }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "### Sheet: S", "a,1" })
+  vim.bo[buf].modified = true
+  local seen = notifications(function()
+    edit.save(buf, "")
+  end)
+  local sheets = ooxml.xlsx_sheets(source)
+  edit.stop(buf)
+  truthy(sheets, "the saved document can be read back")
+  eq({ "a", "1" }, sheets[1].rows[1])
+  local saved
+  for _, msg in ipairs(seen) do
+    if msg.msg:find("saved", 1, true) then
+      saved = msg
+    end
+  end
+  truthy(saved, vim.inspect(seen))
+  eq(vim.log.levels.INFO, saved.level)
 end)
 
 test("editing a .docx without zip keeps the styles and warns", function()

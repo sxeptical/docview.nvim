@@ -12,6 +12,24 @@ test("unescape handles named and numeric entities", function()
   eq("&unknown;", ooxml.unescape("&unknown;"))
 end)
 
+test("unescape decodes each entity once", function()
+  eq("&#65;", ooxml.unescape("&amp;#65;"))
+  eq("&amp;", ooxml.unescape("&amp;amp;"))
+end)
+
+test("unescape keeps invalid character references as text", function()
+  -- Out of range, a surrogate and zero are not characters XML can hold; leave the
+  -- reference as plain text instead of dropping it or throwing.
+  eq("&#999999999999999999999;", ooxml.unescape("&#999999999999999999999;"))
+  eq("&#0;", ooxml.unescape("&#0;"))
+  eq("&#xD800;", ooxml.unescape("&#xD800;"))
+  eq("&#xDFFF;", ooxml.unescape("&#xDFFF;"))
+  eq("&#x110000;", ooxml.unescape("&#x110000;"))
+  eq("&#xZZ;", ooxml.unescape("&#xZZ;"))
+  -- Valid references still decode.
+  eq("A😀", ooxml.unescape("&#65;&#x1F600;"))
+end)
+
 test("is_number types numbers and keeps the rest text", function()
   for _, v in ipairs({ "0", "42", "-7", "3.14", ".5", "-0.5", "1e5", "1.5E-3", "123456789012345" }) do
     eq(true, ooxml.is_number(v), v)
@@ -37,6 +55,40 @@ test("docx keeps table rows apart after an empty self-closing cell", function()
     "<w:p><w:r><w:t>after</w:t><w:br/><w:t>line</w:t></w:r></w:p>",
   })))
   eq("| x |  |\n\nafter\nline\n", text)
+end)
+
+test("docx reads entities, tabs, breaks, tables and blank paragraphs", function()
+  skip_unless("zip", "unzip")
+  local text = ooxml.docx(docx(table.concat({
+    "<w:p><w:r><w:t>a &amp; b &lt; c</w:t></w:r></w:p>",
+    "<w:p/>",
+    "<w:p><w:r><w:t>tab</w:t><w:tab/><w:t>here</w:t><w:br/><w:t>next</w:t></w:r></w:p>",
+    "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>y</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+    "<w:p><w:r><w:t>after</w:t></w:r></w:p>",
+  })))
+  eq("a & b < c\n\ntab\there\nnext\n\n| x | y |\n\nafter\n", text)
+end)
+
+test("docx reads CDATA verbatim without decoding entities in it", function()
+  skip_unless("zip", "unzip")
+  local text = ooxml.docx(docx(table.concat({
+    "<w:p><w:r><w:t><![CDATA[a & b < c]]></w:t></w:r></w:p>",
+    "<w:p><w:r><w:t><![CDATA[keep &amp; as is]]></w:t></w:r></w:p>",
+  })))
+  eq("a & b < c\n\nkeep &amp; as is\n", text)
+end)
+
+test("xlsx_sheets reads a shared string in CDATA", function()
+  skip_unless("zip", "unzip")
+  local out = tempdir() .. "/cdata.xlsx"
+  make_zip(out, {
+    ["xl/workbook.xml"] = '<workbook><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    ["xl/_rels/workbook.xml.rels"] = '<Relationships><Relationship Id="rId1" Type="ws" Target="worksheets/sheet1.xml"/></Relationships>',
+    ["xl/sharedStrings.xml"] = "<sst><si><t><![CDATA[a & b]]></t></si></sst>",
+    ["xl/worksheets/sheet1.xml"] = '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>',
+  })
+  local sheets = assert(ooxml.xlsx_sheets(out))
+  eq("a & b", sheets[1].rows[1][1])
 end)
 
 test("pptx reads one line break for <a:br></a:br>", function()

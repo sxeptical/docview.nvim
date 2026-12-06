@@ -115,3 +115,78 @@ test("page_text reads one page of a PDF", function()
   truthy(text:find("Second page words", 1, true), text)
   truthy(not text:find("First", 1, true), text)
 end)
+
+-- The folder of a preview's conversion is in use until that conversion ends, so a cache
+-- cleanup can't delete it while LibreOffice writes into it.
+test("a picker conversion's cache folder stays in use while it runs", function()
+  local dir = tempdir()
+  local file = dir .. "/doc.docx"
+  vim.fn.writefile({ "x" }, file)
+  local real_system, pending = vim.system, nil
+  vim.system = function(cmd, _, cb)
+    pending = { cmd = cmd, cb = cb }
+    return { kill = function() end }
+  end
+  local ok, err = pcall(function()
+    local prepared
+    pages.prepare(file, function(ready)
+      prepared = ready
+    end)
+    local root, cachedir = require("docview.cache").root(), nil
+    for name, kind in vim.fs.dir(root) do
+      local source = root .. "/" .. name .. "/source"
+      if kind == "directory" and vim.fn.filereadable(source) == 1 and vim.fn.readfile(source)[1] == file then
+        cachedir = root .. "/" .. name
+      end
+    end
+    truthy(cachedir, "the conversion has a cache folder")
+    eq(true, pages.in_use(cachedir), "in use while converting")
+    require("docview.cache").clear()
+    eq(1, vim.fn.isdirectory(cachedir), "clear keeps it")
+    -- The conversion finishes.
+    vim.fn.writefile({ "%PDF" }, cachedir .. "/doc.pdf")
+    pending.cb({ code = 0, signal = 0, stderr = "", stdout = "" })
+    vim.wait(1000, function()
+      return prepared ~= nil
+    end)
+    eq(false, prepared)
+    eq(false, pages.in_use(cachedir), "not in use once converted")
+  end)
+  vim.system = real_system
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+-- A whole-second mtime (filesystems without sub-second times, rsync, `touch -t`) must not
+-- hide an edit of the same length: the version in the folder name covers ctime and the
+-- inode, which a write changes, so the old pages are not shown again.
+test("an edit with the same size and second gets a new cache folder", function()
+  vim.fn.delete(require("docview.cache").root(), "rf")
+  local file = tempdir() .. "/same.pdf"
+  local function write(content)
+    local fd = assert(io.open(file, "wb"))
+    fd:write(content)
+    fd:close()
+  end
+  local function folder()
+    pages.prepare(file, function() end)
+    local found
+    local root = require("docview.cache").root()
+    for name, kind in vim.fs.dir(root) do
+      local source = root .. "/" .. name .. "/source"
+      if kind == "directory" and vim.fn.filereadable(source) == 1 and vim.fn.readfile(source)[1] == file then
+        found = name
+      end
+    end
+    return found
+  end
+  write("first!")
+  local mtime = vim.uv.fs_stat(file).mtime.sec
+  vim.uv.fs_utime(file, mtime, mtime) -- whole seconds, like a filesystem without nsec
+  local first = truthy(folder(), "the document's cache folder")
+  write("secnd!") -- the same size
+  vim.uv.fs_utime(file, mtime, mtime)
+  local second = truthy(folder(), "the document's cache folder after the edit")
+  truthy(first ~= second, "the edit reused " .. first)
+end)

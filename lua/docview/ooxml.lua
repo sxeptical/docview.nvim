@@ -10,24 +10,75 @@ local function unzip_list(path)
   return vim.split(r.stdout, "\n", { trimempty = true })
 end
 
+local function expand_cdata(xml)
+  if not xml:find("<![CDATA[", 1, true) then
+    return xml
+  end
+  -- CDATA is text in which nothing is markup. Escape its "&" and "<" as element text,
+  -- so the readers' one entity-decoding pass turns it back into exactly what it held.
+  return (xml:gsub("<!%[CDATA%[(.-)%]%]>", function(text)
+    return (text:gsub("&", "&amp;"):gsub("<", "&lt;"))
+  end))
+end
+
 local function unzip_read(path, member)
   local r = vim.system({ "unzip", "-p", path, member }, { text = true }):wait()
   if r.code ~= 0 or r.stdout == "" then
     return nil
   end
-  return r.stdout
+  return expand_cdata(r.stdout)
 end
 
 local named = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" }
 
 function M.unescape(s)
-  return (s:gsub("&(#?)([xX]?)(%w+);", function(hash, x, v)
-    if hash == "" then
-      return named[x .. v] or ("&" .. x .. v .. ";")
+  local amp = s:find("&", 1, true)
+  if not amp then
+    return s
+  end
+  if not s:find("#", 1, true) then
+    -- Only named entities: one C-level pass (unknown ones are left as they are). Without
+    -- "&" and "#" in the input, nothing decoded can look like a numeric entity later.
+    return (s:gsub("&([%a]+);", named))
+  end
+  -- Decode in one pass: something decoded here must not be decoded again.
+  local out, n, pos = {}, 0, 1
+  while amp do
+    n = n + 1
+    out[n] = s:sub(pos, amp - 1)
+    local semi = s:find(";", amp + 1, true)
+    local decoded
+    if semi and semi - amp <= 40 then
+      local body = s:sub(amp + 1, semi - 1)
+      if body:sub(1, 1) == "#" then
+        local x, v = body:match("^#([xX]?)(%w+)$")
+        if x then
+          local num = tonumber(v, x ~= "" and 16 or 10)
+          -- XML has no NUL, surrogates or code points past U+10FFFF. Keeping such a
+          -- reference as text is least surprising, and tonumber may return a float here.
+          if num and num >= 1 and num <= 0x10FFFF and not (num >= 0xD800 and num <= 0xDFFF) then
+            decoded = vim.fn.nr2char(num)
+          end
+        end
+      else
+        decoded = named[body]
+      end
+      if decoded ~= nil then
+        pos = semi + 1
+      end
     end
-    local n = tonumber(v, x ~= "" and 16 or 10)
-    return n and vim.fn.nr2char(n) or ""
-  end))
+    n = n + 1
+    if decoded ~= nil then
+      out[n] = decoded
+    else
+      out[n] = "&"
+      pos = amp + 1
+    end
+    amp = s:find("&", pos, true)
+  end
+  n = n + 1
+  out[n] = s:sub(pos)
+  return table.concat(out)
 end
 
 -- Iterates over (closing, tag name, attributes, following text) for each XML tag.
@@ -52,11 +103,24 @@ local function relationships(path, rels_member, base)
 end
 
 local function squeeze_blank_lines(lines)
-  local out = {}
-  for _, line in ipairs(lines) do
-    line = line:gsub("%s+$", "")
-    if line ~= "" or (out[#out] and out[#out] ~= "") then
-      out[#out + 1] = line
+  local out, n = {}, 0
+  for i = 1, #lines do
+    local line = lines[i]
+    local e = #line
+    while e > 0 do
+      local b = line:byte(e)
+      if b == 32 or b == 9 or b == 10 or b == 11 or b == 12 or b == 13 then
+        e = e - 1
+      else
+        break
+      end
+    end
+    if e ~= #line then
+      line = line:sub(1, e)
+    end
+    if line ~= "" or (n > 0 and out[n] ~= "") then
+      n = n + 1
+      out[n] = line
     end
   end
   return table.concat(out, "\n")
@@ -69,7 +133,7 @@ function M.docx(path)
   end
 
   local lines, para, prefix = {}, {}, ""
-  local in_text, in_tabs, cell_depth, row = false, false, 0, {}
+  local in_tabs, cell_depth, row = false, 0, {}
 
   local function end_paragraph()
     local text = M.unescape(table.concat(para))
@@ -77,53 +141,101 @@ function M.docx(path)
     return text
   end
 
-  for close, name, attrs, text in tokens(xml) do
-    local selfclose = attrs:sub(-1) == "/"
-    if name == "w:t" then
-      in_text = close == "" and not selfclose
-    elseif name == "w:pStyle" then
-      local style = (attr(attrs, "w:val") or ""):lower()
-      local level = style:match("^heading(%d)")
-      if level then
-        prefix = string.rep("#", tonumber(level)) .. " "
-      elseif style == "title" then
-        prefix = "# "
-      end
-    elseif name == "w:numPr" and close == "" and prefix == "" then
-      prefix = "- "
-    elseif name == "w:tabs" then
-      -- Tab stops of a paragraph's style (<w:tabs><w:tab w:pos=…/></w:tabs>), not tabs in its text.
-      in_tabs = close == "" and not selfclose
-    elseif name == "w:tab" and close == "" and not in_tabs then
-      para[#para + 1] = "\t"
-    elseif (name == "w:br" or name == "w:cr") and close == "" then
-      para[#para + 1] = cell_depth > 0 and " " or "\n"
-    elseif name == "w:p" and (close == "/" or selfclose) then
-      if cell_depth > 0 then
-        para[#para + 1] = " "
-      else
-        local p = prefix
-        lines[#lines + 1] = p .. end_paragraph()
-        lines[#lines + 1] = ""
-      end
-    elseif name == "w:tc" then
-      if selfclose then
-        row[#row + 1] = ""
-      else
-        if close == "/" then
-          row[#row + 1] = vim.trim(end_paragraph())
+  -- A leaner tokenizer than `tokens` above: it only builds the tag's name, and its text
+  -- or attributes when a branch needs them.
+  local len = #xml
+  local lt = xml:find("<", 1, true)
+  while lt do
+    local gt = xml:find(">", lt + 1, true)
+    if not gt then
+      break
+    end
+    local start = lt + 1
+    local closing = xml:byte(start) == 47
+    if closing then
+      start = start + 1
+    end
+    local selfclose = xml:byte(gt - 1) == 47
+    local next_lt = xml:find("<", gt + 1, true)
+    -- The hot tags are "w:t", "w:r" and "w:p"; recognise them from their bytes so the
+    -- loop does not build their names at all.
+    local code = 0
+    if xml:byte(start) == 119 and xml:byte(start + 1) == 58 then
+      local c, d = xml:byte(start + 2), xml:byte(start + 3)
+      if d == 62 or d == 47 or d == 32 or d == 9 or d == 10 or d == 13 then
+        if c == 116 then
+          code = 1
+        elseif c == 114 then
+          code = 2
+        elseif c == 112 then
+          code = 3
         end
-        cell_depth = cell_depth + (close == "/" and -1 or 1)
       end
-    elseif name == "w:tr" and close == "/" then
-      lines[#lines + 1] = "| " .. table.concat(row, " | ") .. " |"
-      row = {}
-    elseif name == "w:tbl" and close == "/" then
-      lines[#lines + 1] = ""
     end
-    if in_text and name == "w:t" then
-      para[#para + 1] = text
+
+    if code == 1 then
+      -- Its text follows the opening tag; the closing one would add it twice.
+      if not closing and not selfclose then
+        para[#para + 1] = xml:sub(gt + 1, (next_lt or len + 1) - 1)
+      end
+    elseif code == 2 then
+      -- Runs only carry formatting; their text is in w:t.
+    elseif code == 3 then
+      if closing or selfclose then
+        if cell_depth > 0 then
+          para[#para + 1] = " "
+        else
+          lines[#lines + 1] = prefix .. end_paragraph()
+          lines[#lines + 1] = ""
+        end
+      end
+    else
+      local name_end = xml:find("[^%w:]", start) or len + 1
+      local name = xml:sub(start, name_end - 1)
+      if name == "w:tc" then
+        if selfclose then
+          row[#row + 1] = ""
+        else
+          if closing then
+            row[#row + 1] = vim.trim(end_paragraph())
+          end
+          cell_depth = cell_depth + (closing and -1 or 1)
+        end
+      elseif name == "w:tr" then
+        if closing then
+          lines[#lines + 1] = "| " .. table.concat(row, " | ") .. " |"
+          row = {}
+        end
+      elseif name == "w:tbl" then
+        if closing then
+          lines[#lines + 1] = ""
+        end
+      elseif name == "w:pStyle" then
+        local style = (attr(xml:sub(name_end, gt - 1), "w:val") or ""):lower()
+        local level = style:match("^heading(%d)")
+        if level then
+          prefix = string.rep("#", tonumber(level)) .. " "
+        elseif style == "title" then
+          prefix = "# "
+        end
+      elseif name == "w:numPr" then
+        if not closing and prefix == "" then
+          prefix = "- "
+        end
+      elseif name == "w:tabs" then
+        -- Tab stops of a paragraph's style (<w:tabs><w:tab w:pos=…/></w:tabs>), not tabs in its text.
+        in_tabs = not closing and not selfclose
+      elseif name == "w:tab" then
+        if not closing and not in_tabs then
+          para[#para + 1] = "\t"
+        end
+      elseif name == "w:br" or name == "w:cr" then
+        if not closing then
+          para[#para + 1] = cell_depth > 0 and " " or "\n"
+        end
+      end
     end
+    lt = next_lt
   end
   return squeeze_blank_lines(lines)
 end

@@ -22,7 +22,12 @@ end
 
 local function cache_key(path)
   local stat = vim.uv.fs_stat(path)
-  return stat and (stat.size .. ":" .. stat.mtime.sec .. ":" .. stat.mtime.nsec) or ""
+  if not stat then
+    return ""
+  end
+  -- The same version as the page cache: a same-size rewrite with its mtime put back still
+  -- changes the ctime, and its text must not be reused.
+  return require("docview.cache").version_name(path, stat)
 end
 
 local function title(ctx, path)

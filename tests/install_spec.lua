@@ -52,3 +52,53 @@ test("hint names an install command or the tool", function()
   truthy(install.hint("pandoc"):find("pandoc", 1, true))
   eq("install nothing-like-this", install.hint("nothing-like-this"))
 end)
+
+-- Runs `fn(install)` with a freshly loaded docview.install that sees `sys`: whether it is
+-- macOS, and which programs exist ([] = only what `sys.executables` names). detect()
+-- caches its answer, so each case needs a fresh module.
+local function with_system(sys, fn)
+  local raw_has, raw_executable = rawget(vim.fn, "has"), rawget(vim.fn, "executable")
+  local real_has, real_executable = vim.fn.has, vim.fn.executable
+  vim.fn.has = function(feature)
+    if feature == "mac" then
+      return sys.mac and 1 or 0
+    end
+    return real_has(feature)
+  end
+  vim.fn.executable = function(bin)
+    return type(sys.executables) == "table" and sys.executables[bin] and 1 or 0
+  end
+  local module = package.loaded["docview.install"]
+  package.loaded["docview.install"] = nil
+  local ok, err = pcall(fn, require("docview.install"))
+  vim.fn.has, vim.fn.executable = raw_has, raw_executable
+  package.loaded["docview.install"] = module
+  assert(ok, err)
+end
+
+test("hint on macOS without Homebrew links to the tool's own page", function()
+  with_system({ mac = true }, function(install)
+    eq("https://pandoc.org/installing.html", install.hint("pandoc"))
+    eq("https://ghostscript.com/releases/", install.hint("ghostscript"))
+    eq("https://www.libreoffice.org/download/", install.hint("libreoffice"))
+    eq("https://poppler.freedesktop.org/", install.hint("poppler"))
+    eq("https://www.antiword.org/", install.hint("antiword"))
+    eq("https://infozip.sourceforge.net/", install.hint("zip"))
+    eq("install nothing-like-this", install.hint("nothing-like-this"))
+  end)
+end)
+
+test("hint on macOS with Homebrew still suggests brew", function()
+  with_system({ mac = true, executables = { brew = true } }, function(install)
+    eq("brew install pandoc", install.hint("pandoc"))
+    eq("brew install --cask libreoffice", install.hint("libreoffice"))
+  end)
+end)
+
+test("hint on Linux keeps the package manager's command", function()
+  with_system({ mac = false, executables = { ["apt-get"] = true } }, function(install)
+    eq("sudo apt install poppler-utils", install.hint("poppler"))
+    eq("sudo apt install zip unzip", install.hint("zip"))
+    eq("install nothing-like-this", install.hint("nothing-like-this"))
+  end)
+end)

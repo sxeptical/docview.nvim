@@ -42,7 +42,12 @@ local function adopt_legacy(path, dir)
       local stamp = rest:match("^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%." .. vim.pesc(ext) .. "$")
       if stamp then
         vim.fn.mkdir(dir, "p")
-        vim.uv.fs_rename(root .. "/" .. name, ("%s/%s.%s"):format(dir, stamp, ext))
+        -- Never replace a version already there; number it like a same-second save.
+        local dest, n = ("%s/%s.%s"):format(dir, stamp, ext), 2
+        while vim.uv.fs_stat(dest) do
+          dest, n = ("%s/%s-%d.%s"):format(dir, stamp, n, ext), n + 1
+        end
+        vim.uv.fs_rename(root .. "/" .. name, dest)
       end
     end
   end
@@ -143,7 +148,8 @@ function M.label(time)
   elseif d < 86400 then
     ago = ("%d h ago"):format(d / 3600)
   else
-    ago = ("%d days ago"):format(d / 86400)
+    local days = math.floor(d / 86400)
+    ago = ("%d day%s ago"):format(days, days == 1 and "" or "s")
   end
   return os.date("%a %d %b %Y, %H:%M:%S", time), ago
 end
@@ -248,7 +254,13 @@ function M.restore(path, version, opts)
   if not saved then
     return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
   end
-  local tmp = ("%s/.%s.docview-restore-%d"):format(vim.fn.fnamemodify(path, ":h"), name, vim.uv.os_getpid())
+  -- A short temporary name: the document's own name plus a suffix can be too long for the
+  -- filesystem (a name near the 255-byte limit could never be restored).
+  local tmp = ("%s/.docview-restore-%d-%s"):format(
+    vim.fn.fnamemodify(path, ":h"),
+    vim.uv.os_getpid(),
+    vim.fn.sha256(path):sub(1, 12)
+  )
   local ok, cerr = vim.uv.fs_copyfile(version.file, tmp)
   local renamed, rerr = ok and vim.uv.fs_rename(tmp, path)
   if not renamed then
