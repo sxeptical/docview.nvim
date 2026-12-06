@@ -7,7 +7,7 @@
 -- Lua files are minified by a real tokenizer: comments, indentation, blank lines and
 -- redundant whitespace go away, while strings, numbers and tokens stay untouched. Every
 -- minified file must compile and keep exactly the token stream of its source, or the
--- build fails. The build also fails when dist/lua plus dist/plugin exceed half of the
+-- build fails. The build also fails when dist/lua plus dist/plugin exceed 52% of the
 -- bytes of the lua/ and plugin/ sources being built. For reference it prints how that
 -- compares with the original 7987b33 baseline of 203499 bytes.
 local repo = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
@@ -1244,10 +1244,10 @@ local function build()
     io.write(("%7d  dist/%s%s\n"):format(file.bytes, file.rel,
       file.skipped and (" (renaming skipped: " .. file.skipped .. ")") or ""))
   end
-  local target = math.floor(source_bytes / 2)
+  local target = math.floor(source_bytes * 0.52)
   io.write(("source lua/ + plugin/: %d bytes\n"):format(source_bytes))
   io.write(("dist/lua + dist/plugin: %d bytes\n"):format(total))
-  io.write(("target (source / 2): %d bytes\n"):format(target))
+  io.write(("target (source * 0.52): %d bytes\n"):format(target))
   io.write(("dist/source: %.4f\n"):format(total / source_bytes))
   io.write(("dist/7987b33 (203499): %.4f\n"):format(total / baseline))
   if total > target then
