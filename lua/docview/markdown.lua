@@ -1666,7 +1666,7 @@ end
 
 -- Lays out `lines`, which follow line `base` of the document, at most `max` wide. The second
 -- result is the widest piece that can't be broken.
-function blocks(lines, base, max, opts, depth)
+function blocks(lines, base, max, opts, depth, top)
   depth = depth or 0
   local out, longest, i = {}, 0, 1
   local function put(rows, unbreakable)
@@ -1726,7 +1726,7 @@ function blocks(lines, base, max, opts, depth)
     local src = base + i
     local first = first_byte(line)
     local obsidian = opts.obsidian
-    if obsidian and i == 1 and line:match("^%-%-%-%s*$") then
+    if top and obsidian and i == 1 and line:match("^%-%-%-%s*$") then
       local last = front_matter_end(lines)
       if last then
         put(property_rows(lines, last, src, max))
@@ -1965,7 +1965,7 @@ function M.render(lines, opts)
     obsidian = obsidian_enabled()
   end
   local rows = blocks(lines, 0, max,
-    { prose = math.min(max, 100), reflow = opts.reflow, obsidian = obsidian, __pool = { n = 0 } })
+    { prose = math.min(max, 100), reflow = opts.reflow, obsidian = obsidian, __pool = { n = 0 } }, 0, true)
   local out, marks, src, headings, lens = {}, {}, {}, {}, {}
   local mn = 0
   for r, row in ipairs(rows) do

@@ -640,3 +640,13 @@ test("tags need a letter, end before emoji and are not made inside HTML", functi
   eq('<a href="#x">', shown('<a href="#x">', { obsidian = true }))
   eq("\194\160tag\194\160", shown("#tag", { obsidian = true }))
 end)
+
+test("front matter is only the document's top, not inside quotes or callouts", function()
+  local quote = markdown.render({ "> ---", "> title: x", "> ---" }, { width = 60, reflow = true })
+  truthy(not vim.tbl_contains(quote, "Properties"), vim.inspect(quote))
+  truthy(table.concat(quote, "\n"):find("title: x", 1, true), vim.inspect(quote))
+
+  local callout = markdown.render({ "> [!note]", "> ---", "> title: x", "> ---" }, { width = 60, reflow = true })
+  truthy(not vim.tbl_contains(callout, "Properties"), vim.inspect(callout))
+  truthy(table.concat(callout, "\n"):find("title: x", 1, true), vim.inspect(callout))
+end)
