@@ -690,3 +690,12 @@ test("comments are stripped before flow lists and block scalar detection", funct
   local folded = markdown.render({ "---", "description: >- # c", "  one", "  two", "---" }, { width = 60, reflow = true })
   truthy(vim.tbl_contains(folded, "description  one two"), vim.inspect(folded))
 end)
+
+test("tags may start with - _ or / when they contain a letter; separators alone are not", function()
+  eq("\194\160-foo\194\160", shown("#-foo", { obsidian = true }))
+  eq("\194\160_foo\194\160", shown("#_foo", { obsidian = true }))
+  eq("\194\160/foo\194\160", shown("#/foo", { obsidian = true }))
+  eq("#- #_ #/", shown("#- #_ #/", { obsidian = true }))
+  eq("#-2024", shown("#-2024", { obsidian = true }))
+  eq("\194\1602024-01\194\160", shown("#2024-01", { obsidian = true }))
+end)

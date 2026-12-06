@@ -184,7 +184,7 @@ local function tag_char(s, i)
   if b < 128 then
     if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
       or b == 95 or b == 45 or b == 47 then
-      return i + 1, not (b >= 48 and b <= 57)
+      return i + 1, (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
     end
     return
   end
@@ -202,16 +202,6 @@ local function tag_char(s, i)
   return i + len, true
 end
 
-local function tag_first(s, i)
-  local b = s:byte(i)
-  if not b then
-    return false
-  end
-  if b < 128 then
-    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
-  end
-  return true
-end
 
 --- End of an Obsidian #tag at `pos`, or nil when this # is not one.
 local function tag_end(src, pos)
@@ -219,19 +209,21 @@ local function tag_end(src, pos)
   if tag_boundary(before) or before == 123 then
     return
   end
-  if not tag_first(src, pos + 1) then
-    return
-  end
-  local i, meaningful = pos + 1, false
+  local i, letter, digit, separator = pos + 1, false, false, false
+  local first = src:byte(i)
   while true do
-    local nxt, not_digit = tag_char(src, i)
+    local b = src:byte(i)
+    local nxt, is_letter = tag_char(src, i)
     if not nxt then
       break
     end
-    meaningful = meaningful or not_digit
+    letter = letter or is_letter
+    digit = digit or (b >= 48 and b <= 57)
+    separator = separator or b == 45 or b == 95 or b == 47
     i = nxt
   end
-  if not meaningful then
+  local first_digit = first and first >= 48 and first <= 57
+  if not letter and not (digit and separator and first_digit) then
     return
   end
   local j = pos - 1
