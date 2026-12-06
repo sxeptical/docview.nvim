@@ -342,6 +342,9 @@ xxxxxxxxxx.
 ]==]
   eq(wide, rendered({ width = 60, reflow = true }) .. "\n")
   eq(narrow, rendered({ width = 30, reflow = false }) .. "\n")
+  -- With the Obsidian reading view off the layout is byte-for-byte the 7987b33 one.
+  eq(wide, rendered({ width = 60, reflow = true, obsidian = false }) .. "\n")
+  eq(narrow, rendered({ width = 30, reflow = false, obsidian = false }) .. "\n")
 end)
 
 -- Obsidian reading view ----------------------------------------------------------------
@@ -444,4 +447,26 @@ test("Nerd Font callout icons are configurable", function()
   local out = markdown.render({ "> [!tip]" }, { width = 60, reflow = true })
   docview.config.markdown.icons = before
   eq("\239\131\171 Tip", out[1])
+end)
+
+test("H1 and H2 are bold with blank space above, H3-H6 as before", function()
+  local lines = { "# One", "text", "## Two", "more", "### Three", "more", "#### Four" }
+  local out, marks = markdown.render(lines, { width = 60, reflow = true })
+  eq({ "One", "━━━", "text", "", "Two", "───", "more", "Three", "more", "Four" }, out)
+  local groups = rendered_groups(marks)
+  truthy(vim.tbl_contains(groups[1], "DocviewHeadingBold"), "H1 bold")
+  truthy(vim.tbl_contains(groups[5], "DocviewHeadingBold"), "H2 bold")
+  truthy(not vim.tbl_contains(groups[8] or {}, "DocviewHeadingBold"), "H3 not bold")
+  truthy(not vim.tbl_contains(groups[10] or {}, "DocviewHeadingBold"), "H4 not bold")
+end)
+
+test("heading space before: not at the top, never doubled, not after Properties", function()
+  local function lines(l)
+    return markdown.render(l, { width = 60, reflow = true })
+  end
+  eq("One", lines({ "# One" })[1])
+  eq({ "text", "", "Two", "───" }, lines({ "text", "", "## Two" }))
+  local front = lines({ "---", "title: x", "---", "## Two" })
+  eq({ "Properties", "title  x", "", "Two", "───" }, front)
+  eq({ "text", "Three" }, lines({ "text", "### Three" }))
 end)

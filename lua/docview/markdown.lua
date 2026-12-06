@@ -170,7 +170,7 @@ end
 -- End of an Obsidian #tag at `pos`, or nil when this # is not one.
 local function tag_end(src, pos)
   local before = pos > 1 and src:byte(pos - 1)
-  if tag_byte(before) then
+  if tag_byte(before) or before == 123 then
     return
   end
   local first = src:byte(pos + 1)
@@ -1288,7 +1288,7 @@ end
 local function heading(text, level, max, src, opts)
   local hl = ("@markup.heading.%d.markdown"):format(level)
   local segs = segments(text, opts, hl)
-  if opts.obsidian then
+  if opts.obsidian and level <= 2 then
     for _, seg in ipairs(segs) do
       seg.hl[#seg.hl + 1] = "DocviewHeadingBold"
     end
@@ -1522,7 +1522,8 @@ function blocks(lines, base, max, opts, depth)
       put({ { { line, hl = { "@markup.raw.block.markdown" } }, src = src } })
       i = i + 1
     elseif hashes and #hashes <= 6 then
-      if opts.obsidian and #out > 0 and #out[#out] > 0 then
+      local level = #vim.trim(hashes)
+      if opts.obsidian and level <= 2 and #out > 0 and #out[#out] > 0 then
         out[#out + 1] = { src = src }
       end
       put(heading(title:gsub("%s+#+$", ""), #hashes, max, src, opts))

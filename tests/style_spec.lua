@@ -466,3 +466,13 @@ test("editing: new callout types and wiki links keep their conceal", function()
   truthy(callout, "bug callout marker")
   truthy(alias, "wiki link colour")
 end)
+
+test("Obsidian off: styling is byte-for-byte the 7987b33 golden", function()
+  local legacy = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures/style_golden_7987.lua")
+  for _, mode in ipairs({ "show", "edit" }) do
+    local got = canonical.capture(style, mode, canonical.input(), { obsidian = false })
+    for _, field in ipairs({ "lines", "cells", "line_hl", "virt_text", "virt_lines", "signs" }) do
+      eq(legacy[mode][field], got[field], mode .. " " .. field)
+    end
+  end
+end)

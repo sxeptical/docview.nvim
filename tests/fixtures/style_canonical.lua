@@ -19,8 +19,8 @@ function M.input()
     "local x = 1",
     "```",
     "",
-    "> [!NOTE]",
     "> quoted **text**",
+    "> second **line**",
     "",
     "- [x] done",
     "- [ ] to do",
@@ -38,7 +38,7 @@ function M.input()
     "",
     "- [x] **done**   ",
     "",
-    "> [!NOTE]",
+    "> plain   ",
     "> **quoted**   ",
     "",
     "| Name | Value |",
@@ -72,17 +72,20 @@ end
 -- later makes its earlier occurrence irrelevant), plus the virtual text/lines, line
 -- highlights and signs. Concealing a byte with itself is not a conceal (it is how the old
 -- code coloured text without changing it).
-function M.capture(style, mode, lines)
-  -- The legacy golden is for the plain Markdown rendering of 7987b33, without the
-  -- Obsidian reading-view additions (headings spacing etc.).
+function M.capture(style, mode, lines, options)
+  options = options or {}
+  local want = options.obsidian
+  if want == nil then
+    want = true
+  end
   local docview = require("docview")
   local markdown = docview.config.markdown
   local previous
   if markdown then
     previous = markdown.obsidian
-    markdown.obsidian = false
+    markdown.obsidian = want
   else
-    docview.config.markdown = { obsidian = false }
+    docview.config.markdown = { obsidian = want }
   end
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(buf)
