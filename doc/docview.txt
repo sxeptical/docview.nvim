@@ -201,6 +201,16 @@ DocviewPropertyKey, DocviewPropertyValue, DocviewTag, DocviewWikiLink,
 DocviewHeadingBold, DocviewCalloutNote/Tip/Important/Warning/Caution and their
 Bg groups, taken from the theme's colours unless it defines them.
 
+Known limits: the Properties panel understands YAML mappings, lists and the
+common block scalars (|, >, with -/+/digits modifiers), quoted scalars and flow
+lists on one line. It does not fully implement YAML: folded blank lines,
+multi-line flow lists, non-ASCII or quoted keys, and " - a: b" mappings at the
+top level may render as plain values or lines. Tags accept letters (any
+script), digits, _, -, / and other Unicode characters; a run needs a letter or
+a digit together with one of - _ / (so #-foo is a tag, #- and #-2024 are not).
+Emoji-only tags and tags starting with CJK punctuation or Unicode spaces are
+deliberately not interpreted, to avoid swallowing prose.
+
 ==============================================================================
 8. COMMANDS                                                 *docview-commands*
 

@@ -104,6 +104,11 @@ and H1/H2 headings get a bold face and space above them. GitHub's
 `markdown.icons = "nerd"` for Nerd Font callout icons. Edit mode still shows the
 Markdown itself (with its markup concealed except on the cursor line).
 
+Known limits: the Properties panel implements the common YAML (mappings,
+lists, block scalars, quoted scalars, one-line flow lists) but not every YAML
+edge case; see `:help docview-markdown`. Tag character rules intentionally stop
+at emoji-only tags, CJK punctuation and Unicode spaces before `#`.
+
 New highlight groups (all `default = true`, linked to existing ones unless a
 theme defines them): `DocviewProperty`, `DocviewPropertyKey`,
 `DocviewPropertyValue`, `DocviewTag`, `DocviewWikiLink`, `DocviewHeadingBold`,
