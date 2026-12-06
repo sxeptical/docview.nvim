@@ -442,7 +442,7 @@ end
         done = e
       end
     elseif c == "[" then
-      if opts.obsidian or opts.wiki then
+      if (opts.obsidian or opts.wiki) and src:byte(pos + 1) == 91 then
         done = wiki_link(src, pos, false)
       end
       if not done then

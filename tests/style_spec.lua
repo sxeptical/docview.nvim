@@ -536,3 +536,21 @@ test("editing: # stays literal, and obsidian=false turns the new syntax off", fu
   docview.config.markdown.obsidian = true
   truthy(not new_syntax, "no Obsidian styling with obsidian = false")
 end)
+
+test("editing: a single [ is not concealed as a wiki link", function()
+  local line = "see [a](b) and ]]"
+  local buf = buffer({ line })
+  style.edit(buf)
+  local concealed = {}
+  for _, mark in ipairs(marks(buf)) do
+    local d = mark[4]
+    if d.conceal ~= nil then
+      concealed[#concealed + 1] = { mark[3], d.end_col or mark[3] + 1, d.conceal }
+    end
+  end
+  -- The old bracket/link conceal is there; no pair of brackets is hidden as ]] .
+  truthy(#concealed > 0)
+  for _, c in ipairs(concealed) do
+    truthy(not (c[3] == "" and c[2] - c[1] == 2), vim.inspect(c))
+  end
+end)

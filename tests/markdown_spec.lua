@@ -539,3 +539,12 @@ test("indented code that looks like a callout stays code", function()
   truthy(not table.concat(out, "\n"):find("✦", 1, true), vim.inspect(out))
   truthy(table.concat(out, "\n"):find("> [!tip]", 1, true))
 end)
+
+test("a single [ is never a wiki link opener", function()
+  eq("docs then ]]", shown("[docs](https://example.com) then ]]"))
+  eq({ "a c" }, render("[a](b) [[c]]"))
+  eq({ "Read the docs and then see Other note for more." },
+    render("Read the [docs](https://example.com) and then see [[Other note]] for more."))
+  eq("a[i] followed by ]] here.", shown("a[i] followed by ]] here."))
+  eq("A note[1] and ]].", shown("A note[^1] and ]]."))
+end)
