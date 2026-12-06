@@ -1969,9 +1969,12 @@ function M.render(lines, opts)
   if obsidian then
     local clean
     for i, line in ipairs(lines) do
-      local fixed = line:gsub("\r$", "")
-      if i == 1 then
-        fixed = fixed:gsub("^\239\187\191", "")
+      local fixed = line
+      if fixed:byte(-1) == 13 then
+        fixed = fixed:sub(1, -2)
+      end
+      if i == 1 and fixed:byte(1) == 239 and fixed:byte(2) == 187 and fixed:byte(3) == 191 then
+        fixed = fixed:sub(4)
       end
       if fixed ~= line then
         clean = clean or vim.list_extend({}, lines)
