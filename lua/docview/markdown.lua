@@ -1496,7 +1496,7 @@ function M.render(lines, opts)
       end
     end
     out[r] = text
-    lens[r] = len
+    lens[r] = #text
     src[r], headings[r] = row.src or 1, row.heading or false
   end
   -- Trailing spaces are gone, so highlights can't reach into them.
