@@ -780,3 +780,27 @@ test("a pill wider than the window starts at column zero", function()
   end
   truthy(line and line:sub(1, 2) == "\194\160", vim.inspect(out))
 end)
+
+test("char width cache stays bounded past 4096 distinct characters", function()
+  local function utf8(cp)
+    if cp < 0x800 then
+      return string.char(0xC0 + math.floor(cp / 0x40), 0x80 + cp % 0x40)
+    end
+    return string.char(0xE0 + math.floor(cp / 0x1000), 0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+  end
+  local lines, chars = {}, {}
+  for i = 0, 9999 do
+    chars[#chars + 1] = utf8(0x4E00 + i)
+    if #chars == 100 then
+      lines[#lines + 1] = table.concat(chars)
+      chars = {}
+    end
+  end
+  if #chars > 0 then
+    lines[#lines + 1] = table.concat(chars)
+  end
+  markdown.render(lines, { width = 80, reflow = true })
+  local size = markdown._char_width_cache_size()
+  truthy(size > 0, "char width cache was not populated")
+  truthy(size <= 4097, ("char width cache grew to %d entries, past its 4096 bound"):format(size))
+end)

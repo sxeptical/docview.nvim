@@ -640,19 +640,27 @@ end
 
 -- Breaks segments into rows at most `max` wide, at spaces and between wide (CJK)
 -- characters; a longer word is cut. Also returns the widest piece that can't be broken.
-local char_widths = {}
+local char_widths, char_width_n = {}, 0
 
 -- The width of one UTF-8 character, which many documents repeat over and over.
+-- char_widths is keyed by character, so #char_widths is always 0: char_width_n
+-- is the entry count that bounds it, reset with the table when it is full.
 local function char_width(char)
   local w = char_widths[char]
   if w == nil then
     w = width(char)
-    if #char_widths > 4096 then
-      char_widths = {}
+    if char_width_n > 4096 then
+      char_widths, char_width_n = {}, 0
     end
     char_widths[char] = w
+    char_width_n = char_width_n + 1
   end
   return w
+end
+
+-- Entries in the char width cache, for tests only.
+function M._char_width_cache_size()
+  return char_width_n
 end
 
 -- Scratch lists for the word being assembled, used by one wrap call at a time (wrapping is
