@@ -1229,12 +1229,12 @@ local function yaml_line(line)
 end
 
 local function front_matter_end(lines)
-  if lines[1] ~= "---" then
+  if not lines[1] or not lines[1]:match("^%-%-%-%s*$") then
     return
   end
   local close
   for i = 2, #lines do
-    if lines[i] == "---" or lines[i] == "..." then
+    if lines[i]:match("^%-%-%-%s*$") or lines[i]:match("^%.%.%.%s*$") then
       close = i
       break
     end
@@ -1686,7 +1686,7 @@ function blocks(lines, base, max, opts, depth)
     local src = base + i
     local first = first_byte(line)
     local obsidian = opts.obsidian
-    if obsidian and i == 1 and line == "---" then
+    if obsidian and i == 1 and line:match("^%-%-%-%s*$") then
       local last = front_matter_end(lines)
       if last then
         put(property_rows(lines, last, src, max))
@@ -1909,6 +1909,20 @@ end
 --- it comes from, and whether it starts a heading.
 function M.render(lines, opts)
   local max = math.max(20, opts.width)
+  local clean
+  for i, line in ipairs(lines) do
+    local fixed = line:gsub("\r$", "")
+    if i == 1 then
+      fixed = fixed:gsub("^\239\187\191", "")
+    end
+    if fixed ~= line then
+      clean = clean or vim.list_extend({}, lines)
+      clean[i] = fixed
+    end
+  end
+  if clean then
+    lines = clean
+  end
   local obsidian = opts.obsidian
   if obsidian == nil then
     obsidian = obsidian_enabled()
