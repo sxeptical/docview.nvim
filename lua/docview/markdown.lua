@@ -1786,10 +1786,26 @@ function blocks(lines, base, max, opts, depth, top)
       local group = callout_groups[kind] or "Note"
       local title = rest ~= "" and rest or title_of(kind)
       local fg, bg = "DocviewCallout" .. group, "DocviewCallout" .. group .. "Bg"
-      local body = {}
+      local body, fence = {}, nil
       i = i + 1
-      while lines[i] and lines[i]:match("^%s*>") and not callout_of(lines[i]) do
-        body[#body + 1] = (lines[i]:gsub("^%s*>%s?", ""))
+      while lines[i] and lines[i]:match("^%s*>") do
+        local text = (lines[i]:gsub("^%s*>%s?", ""))
+        if fence then
+          body[#body + 1] = text
+          if text:match("^%s*[`~]+%s*$") and vim.trim(text):sub(1, #fence) == fence then
+            fence = nil
+          end
+        else
+          local opened = fence_of(text)
+          if opened then
+            fence = opened
+            body[#body + 1] = text
+          elseif callout_of(lines[i]) then
+            break
+          else
+            body[#body + 1] = text
+          end
+        end
         i = i + 1
       end
       local title_rows = wrap(segments(callout_icon(group) .. " " .. title, opts, fg), max, src)

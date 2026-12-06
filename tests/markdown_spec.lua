@@ -650,3 +650,14 @@ test("front matter is only the document's top, not inside quotes or callouts", f
   truthy(not vim.tbl_contains(callout, "Properties"), vim.inspect(callout))
   truthy(table.concat(callout, "\n"):find("title: x", 1, true), vim.inspect(callout))
 end)
+
+test("a fenced code block inside a callout is not ended by its text", function()
+  local out = markdown.render({
+    "> [!note] Docs", "> ```", "> [!tip] is a callout", "> ```", "> done",
+  }, { width = 60, reflow = true })
+  local all = table.concat(out, "\n")
+  eq(1, select(2, all:gsub("✎", "")))
+  eq(0, select(2, all:gsub("✦", "")))
+  truthy(all:find("[!tip] is a callout", 1, true), all)
+  truthy(all:find("done", 1, true), all)
+end)
