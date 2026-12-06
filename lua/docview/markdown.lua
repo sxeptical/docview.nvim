@@ -1349,6 +1349,12 @@ local function unquote(value)
   if quote == "'" then
     return (value:gsub("''", "'"))
   end
+  local function cpchar(cp)
+    if not cp or cp == 0 or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF) then
+      cp = 0xFFFD
+    end
+    return vim.fn.nr2char(cp, 1)
+  end
   local out, i = {}, 1
   while i <= #value do
     local c = value:sub(i, i)
@@ -1363,12 +1369,51 @@ local function unquote(value)
         out[#out + 1], i = "\t", i + 2
       elseif n == "r" then
         out[#out + 1], i = "\r", i + 2
-      elseif n == '"' or n == "\\" then
+      elseif n == "e" then
+        out[#out + 1], i = "\27", i + 2
+      elseif n == "a" then
+        out[#out + 1], i = "\7", i + 2
+      elseif n == "b" then
+        out[#out + 1], i = "\8", i + 2
+      elseif n == "f" then
+        out[#out + 1], i = "\12", i + 2
+      elseif n == "v" then
+        out[#out + 1], i = "\11", i + 2
+      elseif n == "0" then
+        out[#out + 1], i = cpchar(0xFFFD), i + 2
+      elseif n == '"' or n == "\\" or n == "/" then
         out[#out + 1], i = n, i + 2
+      elseif n == "x" then
+        local hex = value:sub(i + 2, i + 3):match("^%x%x$")
+        if hex then
+          out[#out + 1], i = cpchar(tonumber(hex, 16)), i + 4
+        else
+          out[#out + 1], i = n, i + 2
+        end
       elseif n == "u" then
         local hex = value:sub(i + 2, i + 5):match("^%x%x%x%x$")
+        if not hex then
+          out[#out + 1], i = n, i + 2
+        else
+          local cp = tonumber(hex, 16)
+          if cp >= 0xD800 and cp <= 0xDBFF and value:sub(i + 6, i + 7) == "\\u" then
+            local low = value:sub(i + 8, i + 11):match("^%x%x%x%x$")
+            local lo = low and tonumber(low, 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
+              i = i + 12
+            else
+              cp, i = 0xFFFD, i + 6
+            end
+          else
+            i = i + 6
+          end
+          out[#out + 1] = cpchar(cp)
+        end
+      elseif n == "U" then
+        local hex = value:sub(i + 2, i + 9):match("^%x%x%x%x%x%x%x%x$")
         if hex then
-          out[#out + 1], i = vim.fn.nr2char(tonumber(hex, 16), 1), i + 6
+          out[#out + 1], i = cpchar(tonumber(hex, 16)), i + 10
         else
           out[#out + 1], i = n, i + 2
         end
