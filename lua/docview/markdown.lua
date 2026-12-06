@@ -1551,32 +1551,44 @@ local function property_rows(lines, last, src, max)
         end
       end
     elseif pill then
-      local row = { first_prefix, src = src }
-      rows[#rows + 1] = row
-      local col = width(first_prefix[1])
-      local function newrow(prefix)
-        row = { { prefix }, src = src }
+      local has_key = first_prefix[1]:match("%S") ~= nil
+      if #prop.items == 0 then
+        if has_key then
+          rows[#rows + 1] = { first_prefix, src = src }
+        end
+      else
+        local row = { first_prefix, src = src }
         rows[#rows + 1] = row
-        col = width(prefix)
-      end
-      for k, item in ipairs(prop.items) do
-        local chunk = "\194\160" .. unquote(item):gsub("^#", "") .. "\194\160"
-        local w = width(chunk)
-        if k > 1 then
-          if col > 0 and col + 1 + w > max then
-            newrow("")
-          else
-            row[#row + 1] = { " " }
-            col = col + 1
+        local col = width(first_prefix[1])
+        local function newrow(prefix)
+          row = { { prefix }, src = src }
+          rows[#rows + 1] = row
+          col = width(prefix)
+          has_key = false
+        end
+        for k, item in ipairs(prop.items) do
+          local chunk = "\194\160" .. unquote(item):gsub("^#", "") .. "\194\160"
+          local w = width(chunk)
+          if k > 1 then
+            if col > 0 and col + 1 + w > max then
+              newrow("")
+            else
+              row[#row + 1] = { " " }
+              col = col + 1
+            end
           end
+          if col > 0 and w > value_width then
+            if #row == 1 and not has_key then
+              row[1], col = { "" }, 0
+            else
+              newrow("")
+            end
+          elseif col > 0 and col + w > max then
+            newrow(rest_prefix[1])
+          end
+          row[#row + 1] = { chunk, hl = { "DocviewTag" } }
+          col = col + w
         end
-        if col > 0 and w > value_width and w <= max then
-          newrow("")
-        elseif col > 0 and col + w > max then
-          newrow(rest_prefix[1])
-        end
-        row[#row + 1] = { chunk, hl = { "DocviewTag" } }
-        col = col + w
       end
     else
       local segs = {}

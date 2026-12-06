@@ -738,3 +738,23 @@ test("a tag pill is moved, never split, when it does not fit the value column", 
     end
   end
 end)
+
+test("a long key does not leave a blank row before a moved pill or an empty value", function()
+  local out = markdown.render({ "---", "averyverylongpropertykeyname: x", "tags: [aaaaaaaaaaaaaaaaaa]", "---" },
+    { width = 20, reflow = true })
+  local at
+  for i, line in ipairs(out) do
+    if line == "tags" or line:match("^tags%s*$") then
+      at = i
+    end
+  end
+  truthy(at, vim.inspect(out))
+  truthy(out[at + 1] ~= nil and out[at + 1] ~= "", vim.inspect(out))
+
+  local empty = markdown.render({ "---", "averyverylongpropertykeyname: x", "tags:", "---" }, { width = 20, reflow = true })
+  for i, line in ipairs(empty) do
+    if line:match("^tags%s*$") then
+      truthy(empty[i + 1] ~= "", vim.inspect(empty))
+    end
+  end
+end)
