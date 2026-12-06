@@ -234,6 +234,15 @@ for word in ("and break do else elseif end false for function if in local nil no
   keywords[word] = true
 end
 
+-- Generated identifiers must also avoid `goto`, which is a keyword in LuaJIT builds
+-- with LUAJIT_ENABLE_LUA52COMPAT even though the parser here has to accept it as a name
+-- on builds where it is contextual.
+local reserved_names = {}
+for word in pairs(keywords) do
+  reserved_names[word] = true
+end
+reserved_names.goto = true
+
 -- Calls that can observe or reach locals by name. A file using them is not renamed.
 local dynamic_names = { getfenv = true, setfenv = true, load = true, loadstring = true, luaeval = true }
 
@@ -708,15 +717,21 @@ end
 
 local name_alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
 
---- The i-th (zero-based) short identifier: a..z, A..Z, aa, ab, ...
+--- The i-th (zero-based) short identifier: a..z, A..Z, aa, ab, ... skipping keywords.
 local function short_name(i)
-  local out = ""
-  repeat
-    local d = i % #name_alphabet
-    out = sub(name_alphabet, d + 1, d + 1) .. out
-    i = math.floor(i / #name_alphabet) - 1
-  until i < 0
-  return out
+  while true do
+    local out = ""
+    local n = i
+    repeat
+      local d = n % #name_alphabet
+      out = sub(name_alphabet, d + 1, d + 1) .. out
+      n = math.floor(n / #name_alphabet) - 1
+    until n < 0
+    if not reserved_names[out] then
+      return out
+    end
+    i = i + 1
+  end
 end
 
 --- Bindings that tests find through debug.getupvalue. Keep their names or the tests fail.
@@ -726,7 +741,7 @@ local protected_names = { page_count = true, schedule = true }
 --- do not nest, but never along one chain, and never for keywords or free names.
 local function assign_names(bindings, free, all_scopes)
   local avoid = {}
-  for word in pairs(keywords) do
+  for word in pairs(reserved_names) do
     avoid[word] = true
   end
   for word in pairs(free) do
@@ -938,7 +953,7 @@ local function alias_plan(name, tokens, bindings, free)
     return { list = {} }
   end
   local taken = {}
-  for word in pairs(keywords) do
+  for word in pairs(reserved_names) do
     taken[word] = true
   end
   for word in pairs(free) do
@@ -1332,6 +1347,13 @@ local goto_cases = {
   "goto(1)",
 }
 
+-- Statements and labels must survive on every LuaJIT build, whether goto is a name or a
+-- keyword there.
+local goto_statement_cases = {
+  "local x = 1 goto done x = 2 ::done:: return x",
+  "local function f() goto done ::done:: end return f",
+}
+
 -- Sources that must (or must not) make the renamer skip the file.
 local dynamic_cases = {
   { src = "local d = debug d.getlocal(1)", skipped = "debug.getlocal" },
@@ -1343,6 +1365,9 @@ local dynamic_cases = {
 local function pack(...)
   return { n = select("#", ...), ... }
 end
+
+-- Set by --selftest-goto-keyword to simulate a LuaJIT where goto is a keyword.
+local force_goto_keyword = false
 
 -- Paths that must never be captured: tests and users replace these functions at runtime.
 local alias_function_paths = {
@@ -1408,14 +1433,43 @@ local function selftest()
       end
     end
   end
+  local goto_skipped = 0
   for i, src in ipairs(goto_cases) do
-    local ok, out = pcall(minify_source, "goto-" .. i, src)
-    if not ok then
-      failures = failures + 1
-      io.write(("goto %d: %s\n"):format(i, out))
-    elseif not (loadstring or load)(out, "@goto-" .. i) then
-      failures = failures + 1
-      io.write(("goto %d: output does not compile\n  in:  %s\n  out: %s\n"):format(i, src, out))
+    local source_ok = (loadstring or load)(src, "@goto-src-" .. i) ~= nil
+    if force_goto_keyword or not source_ok then
+      goto_skipped = goto_skipped + 1
+      io.write(("goto %d: skipped, this LuaJIT treats goto as a keyword\n"):format(i))
+    else
+      local ok, out = pcall(minify_source, "goto-" .. i, src)
+      if not ok then
+        failures = failures + 1
+        io.write(("goto %d: %s\n"):format(i, out))
+      elseif not (loadstring or load)(out, "@goto-" .. i) then
+        failures = failures + 1
+        io.write(("goto %d: output does not compile\n  in:  %s\n  out: %s\n"):format(i, src, out))
+      end
+    end
+  end
+  local goto_statements = 0
+  for i, src in ipairs(goto_statement_cases) do
+    if (loadstring or load)(src, "@goto-stmt-src-" .. i) then
+      goto_statements = goto_statements + 1
+      local ok, out = pcall(minify_source, "goto-stmt-" .. i, src)
+      if not ok then
+        failures = failures + 1
+        io.write(("goto statement %d: %s\n"):format(i, out))
+      elseif not (loadstring or load)(out, "@goto-stmt-" .. i) then
+        failures = failures + 1
+        io.write(("goto statement %d: output does not compile\n  in:  %s\n  out: %s\n"):format(i, src, out))
+      else
+        for _, needle in ipairs({ "goto done", "::done::" }) do
+          if not out:find(needle, 1, true) then
+            failures = failures + 1
+            io.write(("goto statement %d: %s was changed\n  in:  %s\n  out: %s\n"):format(
+              i, needle, src, out))
+          end
+        end
+      end
     end
   end
   for i, case in ipairs(dynamic_cases) do
@@ -1492,14 +1546,32 @@ local function selftest()
     failures = failures + 1
     io.write("bytecode: a correct rename was rejected\n")
   end
+  local lua_keywords = {
+    ["and"] = true, ["break"] = true, ["do"] = true, ["else"] = true, ["elseif"] = true,
+    ["end"] = true, ["false"] = true, ["for"] = true, ["function"] = true, ["goto"] = true,
+    ["if"] = true, ["in"] = true, ["local"] = true, ["nil"] = true, ["not"] = true,
+    ["or"] = true, ["repeat"] = true, ["return"] = true, ["then"] = true, ["true"] = true,
+    ["until"] = true, ["while"] = true,
+  }
+  for i = 0, 200000 do
+    local generated = short_name(i)
+    if lua_keywords[generated] then
+      failures = failures + 1
+      io.write(("short name %d is the keyword %s\n"):format(i, generated))
+      break
+    end
+  end
   if failures > 0 then
     error(("%d selftest(s) failed"):format(failures), 0)
   end
-  io.write(("%d minify, %d rename, %d goto, %d dynamic, %d alias and %d bytecode cases pass\n"):format(
-    #selftest_cases - 1, #rename_cases, #goto_cases, #dynamic_cases, alias_cases, bytecode_cases))
+  io.write(("%d minify, %d rename, %d goto statements, %d goto names (%d skipped), %d dynamic, %d alias and %d bytecode cases pass\n"):format(
+    #selftest_cases - 1, #rename_cases, goto_statements, #goto_cases, goto_skipped,
+    #dynamic_cases, alias_cases, bytecode_cases))
 end
 
-if _G.arg and (_G.arg[1] == "--selftest" or _G.arg[1] == "-selftest") then
+local arg1 = _G.arg and _G.arg[1]
+if arg1 == "--selftest" or arg1 == "-selftest" or arg1 == "--selftest-goto-keyword" then
+  force_goto_keyword = arg1 == "--selftest-goto-keyword"
   selftest()
 else
   build()
