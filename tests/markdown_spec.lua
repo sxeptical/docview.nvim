@@ -699,3 +699,10 @@ test("tags may start with - _ or / when they contain a letter; separators alone 
   eq("#-2024", shown("#-2024", { obsidian = true }))
   eq("\194\1602024-01\194\160", shown("#2024-01", { obsidian = true }))
 end)
+
+test("a < only suppresses tags when it opens HTML", function()
+  eq("a < b \194\160tag\194\160", shown("a < b #tag", { obsidian = true }))
+  eq("a < b \194\160tag\194\160", shown("`a < b` #tag", { obsidian = true }))
+  eq('<a href="#x">', shown('<a href="#x">', { obsidian = true }))
+  eq('<!-- #x -->', shown('<!-- #x -->', { obsidian = true }))
+end)

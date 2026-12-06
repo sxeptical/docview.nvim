@@ -228,8 +228,14 @@ local function tag_end(src, pos)
   end
   local j = pos - 1
   while j >= 1 and src:byte(j) ~= 62 and src:byte(j) ~= 10 do
-    if src:byte(j) == 60 then -- an HTML tag or attribute
-      return
+    if src:byte(j) == 60 then
+      local n = src:byte(j + 1)
+      if n == 47 then
+        n = src:byte(j + 2)
+      end
+      if n == 33 or (n and ((n >= 65 and n <= 90) or (n >= 97 and n <= 122))) then
+        return
+      end
     end
     j = j - 1
   end
