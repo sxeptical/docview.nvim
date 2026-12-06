@@ -208,8 +208,9 @@ multi-line flow lists, non-ASCII or quoted keys, and " - a: b" mappings at the
 top level may render as plain values or lines. Tags accept letters (any
 script), digits, _, -, / and other Unicode characters; a run needs a letter or
 a digit together with one of - _ / (so #-foo is a tag, #- and #-2024 are not).
-Emoji-only tags and tags starting with CJK punctuation or Unicode spaces are
-deliberately not interpreted, to avoid swallowing prose.
+Emoji-only tags and tags containing CJK punctuation are accepted; a tag that
+starts after a Unicode space is not, since the space ends the surrounding text
+before the `#`.
 
 ==============================================================================
 8. COMMANDS                                                 *docview-commands*

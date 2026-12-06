@@ -173,8 +173,8 @@ local function tag_boundary(b)
     or b == 95 or b == 45 or b == 47 or b >= 128)
 end
 
--- The next byte after a character that may be in a tag, and whether it is not an ASCII
--- digit (which is what makes a run a tag). Unicode is allowed except spaces and punctuation
+-- The next byte after a character that may be in a tag, and whether it is a letter (an
+-- ASCII letter or any non-ASCII character). Unicode is allowed except spaces and punctuation
 -- that terminate a tag.
 local function tag_char(s, i)
   local b = s:byte(i)
