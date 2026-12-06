@@ -1,7 +1,11 @@
 local docview = require("docview")
 local style = require("docview.style")
 local fixture_dir = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures"
-local golden = dofile(fixture_dir .. "/style_golden.lua")
+-- 0.10 cannot hide whole lines (conceal_lines), so its edit view draws tables and fences in
+-- place instead. Both renderings are pinned by their own golden.
+local nvim_010 = vim.fn.has("nvim-0.11") == 0
+local golden = dofile(fixture_dir .. (nvim_010 and "/style_golden_010.lua" or "/style_golden.lua"))
+local legacy_golden = dofile(fixture_dir .. (nvim_010 and "/style_golden_7987_010.lua" or "/style_golden_7987.lua"))
 local canonical = dofile(fixture_dir .. "/style_canonical.lua")
 
 local function buffer(lines)
@@ -468,7 +472,7 @@ test("editing: new callout types and wiki links keep their conceal", function()
 end)
 
 test("Obsidian off: styling is byte-for-byte the 7987b33 golden", function()
-  local legacy = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures/style_golden_7987.lua")
+  local legacy = legacy_golden
   for _, mode in ipairs({ "show", "edit" }) do
     local got = canonical.capture(style, mode, canonical.input(), { obsidian = false })
     for _, field in ipairs({ "lines", "cells", "line_hl", "virt_text", "virt_lines", "signs" }) do
