@@ -252,3 +252,71 @@ test("prune deletes the least recently used documents above the size limit", fun
   eq(1, vim.fn.isdirectory(dirs[3]))
   eq(1, report.documents)
 end)
+
+test("prune finishes once on an empty or missing cache", function()
+  vim.fn.delete(cache.root(), "rf")
+  local calls, report = 0, nil
+  cache.prune(function(r)
+    calls, report = calls + 1, r
+  end)
+  vim.wait(5000, function()
+    return calls > 0
+  end)
+  vim.wait(50)
+  eq(1, calls)
+  eq({ freed = 0, documents = 0, files = 0 }, report)
+  vim.fn.mkdir(cache.root(), "p")
+  calls, report = 0, nil
+  cache.prune(function(r)
+    calls, report = calls + 1, r
+  end)
+  vim.wait(5000, function()
+    return calls > 0
+  end)
+  vim.wait(50)
+  eq(1, calls)
+  eq(0, report.documents)
+end)
+
+test("prune leaves a folder that is being shown alone", function()
+  vim.fn.delete(cache.root(), "rf")
+  local file = tempdir() .. "/shown.pdf"
+  touch(file)
+  local dir = doc_dir(file)
+  local now = os.time()
+  vim.uv.fs_utime(dir, now - 40 * 86400, now - 40 * 86400) -- older than max_age_days
+  pages.state[-1] = { dir = dir }
+  local ok, result = pcall(wait_for, cache.prune)
+  pages.state[-1] = nil
+  assert(ok, result)
+  eq(1, vim.fn.isdirectory(dir))
+  eq(0, result[1].documents)
+end)
+
+test("prune finishes when a folder's files can't be read", function()
+  vim.fn.delete(cache.root(), "rf")
+  local file = tempdir() .. "/unreadable.pdf"
+  touch(file)
+  local dir = doc_dir(file)
+  write_bytes(dir .. "/page-0001-" .. require("docview").config.pages.dpi .. ".png", 50)
+  local calls, real = 0, vim.uv.fs_lstat
+  vim.uv.fs_lstat = function(_, cb)
+    if cb then
+      return cb("EACCES: permission denied", nil)
+    end
+    return nil
+  end
+  local ok, result = pcall(function()
+    cache.prune(function()
+      calls = calls + 1
+    end)
+    vim.wait(5000, function()
+      return calls > 0
+    end)
+  end)
+  vim.uv.fs_lstat = real
+  assert(ok, result)
+  vim.wait(50)
+  eq(1, calls)
+  eq(1, vim.fn.isdirectory(dir))
+end)
