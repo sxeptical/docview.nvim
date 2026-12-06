@@ -10,9 +10,15 @@ local BORDER = "DocviewBorder"
 
 -- Bytes at which M.inline has something to do; a string without them is plain text. The
 -- table is much faster to test in a byte loop than a Lua pattern is to search with.
-local SPECIAL = {}
-for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36, 35 }) do
-  SPECIAL[b] = true
+local SPECIAL_OLD, SPECIAL_NEW = {}, {}
+for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36 }) do
+  SPECIAL_OLD[b] = true
+  SPECIAL_NEW[b] = true
+end
+SPECIAL_NEW[35] = true -- #
+
+local function special_for(opts)
+  return (opts and (opts.obsidian or opts.wiki)) and SPECIAL_NEW or SPECIAL_OLD
 end
 
 local function space_byte(b)
@@ -23,10 +29,10 @@ local function punct_byte(b)
   return (b >= 33 and b <= 47) or (b >= 58 and b <= 64) or (b >= 91 and b <= 96) or (b >= 123 and b <= 126)
 end
 
-local function has_inline(s)
-  local byte = string.byte
+local function has_inline(s, opts)
+  local byte, special = string.byte, special_for(opts)
   for i = 1, #s do
-    if SPECIAL[byte(s, i)] then
+    if special[byte(s, i)] then
       return true
     end
   end
@@ -220,7 +226,7 @@ function M.inline(src, opts)
       return
     end
     local text = src:sub(s, e)
-    if not has_inline(text) then
+    if not has_inline(text, opts) then
       toks[#toks + 1] = { s = s, e = e, text = text, hl = hl and { hl } or EMPTY_HL, url = url }
       return
     end
@@ -338,12 +344,12 @@ end
   end
 
   local pos, nsrc = 1, #src
-  local byte = string.byte
+  local byte, special = string.byte, special_for(opts)
   while pos <= nsrc do
     -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
     local at = pos
     while at <= nsrc do
-      if SPECIAL[byte(src, at)] then
+      if special[byte(src, at)] then
         break
       end
       at = at + 1
@@ -541,7 +547,7 @@ local function segments(src, opts, hl)
   if src == "" then
     return {}
   end
-  if not has_inline(src) then
+  if not has_inline(src, opts) then
     return { { src, hl = hl and { hl } } }
   end
   local toks = M.inline(src, opts)

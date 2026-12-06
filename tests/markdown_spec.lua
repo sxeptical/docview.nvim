@@ -615,3 +615,19 @@ test("front matter accepts CRLF, a BOM and spaces on the delimiters", function()
   eq({ "Properties", "title  x", "", "body" }, markdown.render({ "--- ", "title: x", "--- ", "body" }, { width = 60, reflow = true }))
   truthy(not table.concat(out, "\n"):find("\r", 1, true))
 end)
+
+test("obsidian=false reproduces 64b68bc exactly for # inputs", function()
+  local out, marks = markdown.render({ "**a#b**" }, { width = 60, reflow = true, obsidian = false })
+  eq({ "a#b" }, out)
+  local hl = {}
+  for _, m in ipairs(marks) do
+    if m.hl then hl[#hl + 1] = m end
+  end
+  eq(1, #hl)
+  eq({ 0, 0, 3, hl = "@markup.strong", priority = 101 }, hl[1])
+
+  eq({ "aaaaaaaaaaaaaaaaaae\204\129", "#b" },
+    markdown.render({ "aaaaaaaaaaaaaaaaaae\204\129#b" }, { width = 20, reflow = true, obsidian = false }))
+  eq({ "╭───┬───────┬──────╮", "│   │ ####: │ note │", "│   │       │ ]    │", "╰───┴───────┴──────╯" },
+    markdown.render({ "||####:|note]|" }, { width = 20, reflow = true, obsidian = false }))
+end)
