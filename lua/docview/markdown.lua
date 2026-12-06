@@ -174,7 +174,7 @@ local function tag_end(src, pos)
     return
   end
   local first = src:byte(pos + 1)
-  if not first or (first >= 48 and first <= 57) or not tag_byte(first) then
+  if not first or not tag_byte(first) then
     return
   end
   local i = pos + 2
@@ -186,6 +186,9 @@ local function tag_end(src, pos)
     j = j - 1
   end
   if src:sub(j + 1, pos - 1):find("://", 1, true) then
+    return
+  end
+  if src:sub(pos + 1, i - 1):find("%D") == nil then
     return
   end
   return i - 1
@@ -242,6 +245,11 @@ local function wiki_link(src, pos, embed)
     -- alias) are hidden, so conceal never has to stand in for several characters.
     if embed then
       push(pos, from - 1, "")
+      local name = inner:match("^([^|]*)")
+      push(from, from + #name - 1, nil, "DocviewWikiLink")
+      if from + #name <= close - 1 then
+        push(from + #name, close - 1, "")
+      end
     else
       local bar = inner:find("|", 1, true)
       if bar then
@@ -261,7 +269,14 @@ local function wiki_link(src, pos, embed)
   else
     local target, alias = inner:match("^(.-)|(.*)$")
     target = target or inner
-    display = alias or (target:gsub("#", " > "))
+    if alias == "" then
+      alias = nil
+    end
+    if target:sub(1, 1) == "#" then
+      display = target:sub(2)
+    else
+      display = alias or target:gsub("#", " > ")
+    end
   end
   push(pos, pos + (embed and 2 or 1), "")
   push(from, close - 1, display, "DocviewWikiLink")
@@ -446,7 +461,7 @@ end
         push(pos + 1, e, "\194\160" .. src:sub(pos + 1, e) .. "\194\160", "DocviewTag")
         done = e
       end
-    elseif c ~= "" then -- * _ ~
+    elseif c == "*" or c == "_" or c == "~" then
       local code = src:byte(pos)
       local n = 1
       while src:byte(pos + n) == code do
@@ -1171,7 +1186,7 @@ local callout_groups = {
   note = "Note", abstract = "Note", summary = "Note", tldr = "Note",
   info = "Note", todo = "Note", tip = "Tip", hint = "Tip", important = "Important",
   success = "Tip", check = "Tip", done = "Tip", question = "Warning", help = "Warning",
-  faq = "Warning", warning = "Warning", caution = "Warning", attention = "Warning",
+  faq = "Warning", warning = "Warning", caution = "Caution", attention = "Warning",
   failure = "Caution", fail = "Caution", missing = "Caution", danger = "Caution",
   error = "Caution", bug = "Caution", example = "Tip", quote = "Note", cite = "Note",
 }
@@ -1200,49 +1215,80 @@ local function title_of(kind)
   return kind:sub(1, 1):upper() .. kind:sub(2):lower()
 end
 
+local function yaml_line(line)
+  if line:match("^%s*$") or line:match("^%s*#") then
+    return true
+  end
+  if line:match("^%s*%-%s+") then
+    return true
+  end
+  if line:match("^%s+") then
+    return true
+  end
+  return line:match("^[%w_%.%-][%w_%.%- ]*:%s*") ~= nil
+end
+
 local function front_matter_end(lines)
   if lines[1] ~= "---" then
     return
   end
+  local close
   for i = 2, #lines do
     if lines[i] == "---" or lines[i] == "..." then
-      return i
+      close = i
+      break
     end
   end
+  if not close then
+    return
+  end
+  for i = 2, close - 1 do
+    if not yaml_line(lines[i]) then
+      return
+    end
+  end
+  return close
+end
+
+local function unquote(value)
+  value = vim.trim(value)
+  local quote = value:sub(1, 1)
+  if #value >= 2 and (quote == '"' or quote == "'") and value:sub(-1) == quote then
+    value = value:sub(2, -2):gsub("\\" .. quote, quote)
+  end
+  return value
 end
 
 local function split_list(value)
   local items = {}
   for item in value:gmatch("[^,]+") do
-    items[#items + 1] = vim.trim(item)
+    items[#items + 1] = unquote(item)
   end
   return items
 end
 
 local function properties(lines, last)
-  local props, i = {}, 2
+  local props, i, current = {}, 2, nil
   while i < last do
     local line = lines[i]
-    local key, value = line:match("^([%w_%.%- ]-):%s*(.-)%s*$")
-    if key and key ~= "" then
-      local items = {}
+    local key, value = line:match("^([%w_%.%-][%w_%.%- ]*):%s*(.-)%s*$")
+    if key then
+      current = { key = key, items = {} }
+      props[#props + 1] = current
       if value:match("^%[.*%]$") then
-        items = split_list(value:sub(2, -2))
+        current.items = split_list(value:sub(2, -2))
       elseif value ~= "" then
-        items[1] = value
-      else
-        local j = i + 1
-        while j < last do
-          local item = lines[j]:match("^%s+%-%s+(.-)%s*$")
-          if not item then
-            break
-          end
-          items[#items + 1] = item
-          j = j + 1
-        end
-        i = j - 1
+        current.items[1] = unquote(value)
       end
-      props[#props + 1] = { key = key, items = items }
+    else
+      local item = line:match("^%s*%-%s+(.-)%s*$")
+      if current then
+        if item then
+          current.items[#current.items + 1] = unquote(item)
+        elseif vim.trim(line) ~= "" and line:match("^%s+") then
+          current.items[#current.items + 1] = unquote(vim.trim(line))
+        end
+      end
     end
     i = i + 1
   end
@@ -1255,28 +1301,80 @@ local function property_rows(lines, last, src, max)
   for _, prop in ipairs(props) do
     key_width = math.max(key_width, width(prop.key))
   end
+  local key_col = key_width + 2
   local rows = { { { "Properties", hl = { "DocviewProperty", "DocviewHeadingBold" } }, src = src } }
   for _, prop in ipairs(props) do
-    local row = { src = src }
-    row[#row + 1] = { prop.key .. (" "):rep(key_width - width(prop.key) + 2), hl = { "DocviewPropertyKey" } }
+    local row = { { prop.key .. (" "):rep(key_width - width(prop.key) + 2), hl = { "DocviewPropertyKey" } }, src = src }
+    rows[#rows + 1] = row
+    local col = key_col
+    local function newline()
+      row = { { (" "):rep(key_col), hl = { "DocviewPropertyKey" } }, src = src }
+      rows[#rows + 1] = row
+      col = key_col
+    end
+    local function chunk(text, hl)
+      local w = width(text)
+      if col > key_col and col + w > max then
+        newline()
+      end
+      row[#row + 1] = { text, hl = hl }
+      col = col + w
+    end
     local pill = prop.key:lower() == "tags" or prop.key:lower() == "tag"
     for k, item in ipairs(prop.items) do
       if pill then
-        row[#row + 1] = { "\194\160" .. item:gsub("^#", "") .. "\194\160", hl = { "DocviewTag" } }
-      else
-        if k > 1 then
-          row[#row + 1] = { "  " }
+        local text = "\194\160" .. unquote(item):gsub("^#", "") .. "\194\160"
+        if col > key_col and col + 1 + width(text) > max then
+          newline()
         end
-        row[#row + 1] = { item, hl = { "DocviewPropertyValue" } }
+        if col > key_col then
+          row[#row + 1] = { " " }
+          col = col + 1
+        end
+        chunk(text, { "DocviewTag" })
+      else
+        local text = unquote(item)
+        if col > key_col then
+          if col + 2 + #text <= max then
+            row[#row + 1] = { "  " }
+            col = col + 2
+          elseif col + 1 + #text <= max then
+            row[#row + 1] = { " " }
+            col = col + 1
+          end
+        end
+        if col + #text <= max then
+          chunk(text, { "DocviewPropertyValue" })
+        else
+          local first = true
+          for word in text:gmatch("%S+") do
+            if not first then
+              if col + 1 + #word <= max then
+                row[#row + 1] = { " " }
+                col = col + 1
+              else
+                newline()
+              end
+            end
+            chunk(word, { "DocviewPropertyValue" })
+            first = false
+          end
+        end
       end
     end
-    rows[#rows + 1] = row
   end
   rows[#rows + 1] = { src = src }
   return rows
 end
 
 local function callout_of(line)
+  local lead = 0
+  while line:byte(lead + 1) == 32 do
+    lead = lead + 1
+  end
+  if lead >= 4 then
+    return
+  end
   local kind, fold, rest = line:match("^%s*>%s*%[!([%w_-]+)%]([+-]?)%s*(.*)$")
   if not kind then
     return
@@ -1551,11 +1649,15 @@ function blocks(lines, base, max, opts, depth)
         body[#body + 1] = (lines[i]:gsub("^%s*>%s?", ""))
         i = i + 1
       end
-      local rows = {
-        { { callout_icon(group) .. " ", hl = { fg, "DocviewHeadingBold" } },
-          { title, hl = { fg, "DocviewHeadingBold" } }, src = src, line_hl = bg },
-        { src = src, line_hl = bg },
-      }
+      local title_rows = wrap(segments(callout_icon(group) .. " " .. title, opts, fg), max, src)
+      for _, row in ipairs(title_rows) do
+        row.line_hl = bg
+        for _, seg in ipairs(row) do
+          seg.hl[#seg.hl + 1] = "DocviewHeadingBold"
+        end
+      end
+      title_rows[#title_rows + 1] = { src = src, line_hl = bg }
+      local rows = title_rows
       for _, row in ipairs(blocks(body, src, max, opts, depth)) do
         row.line_hl = bg
         rows[#rows + 1] = row
@@ -1697,7 +1799,8 @@ end
 --- tables at most 100. With `opts.reflow`, line breaks within paragraphs are only there
 --- because the converter wrapped them.
 --- Returns the lines; their highlights as `{ row, col, end_col, hl, url, priority }`, counting
---- from 0; and for each line the one it comes from, and whether it starts a heading.
+--- from 0, and a line-background mark as `{ row, line = group }`; and for each line the one
+--- it comes from, and whether it starts a heading.
 function M.render(lines, opts)
   local max = math.max(20, opts.width)
   local obsidian = opts.obsidian

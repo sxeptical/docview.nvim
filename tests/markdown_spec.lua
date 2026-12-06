@@ -470,3 +470,72 @@ test("heading space before: not at the top, never doubled, not after Properties"
   eq({ "Properties", "title  x", "", "Two", "───" }, front)
   eq({ "text", "Three" }, lines({ "text", "### Three" }))
 end)
+
+test("# is literal, never an emphasis delimiter", function()
+  eq("see #todo in C# code", shown("see #todo in C# code", { obsidian = false }))
+  eq({ "see #todo in C# code" }, markdown.render({ "see #todo in C# code" }, { width = 60, reflow = true, obsidian = false }))
+  eq("see #todo in C#", shown("[see #todo in C#](u)", { obsidian = true }))
+  eq("see #todo in C#", shown("[see #todo in C#](u)", { obsidian = false }))
+end)
+
+test("wiki tokens cover the source without gaps in edit mode", function()
+  for _, src in ipairs({ "a ![[x.png]] b", "[[Note|Alias]] [[#H]]", "![[x|100]]" }) do
+    local at = 1
+    for _, tok in ipairs(markdown.inline(src, { edit = true, wiki = true })) do
+      eq(at, tok.s)
+      at = tok.e + 1
+    end
+    eq(#src + 1, at)
+  end
+end)
+
+test("escaped pipes in a wiki link stay in one table cell; raw pipes split", function()
+  eq({ "╭───────┬───╮", "│ A     │ B │", "├───────┼───┤", "│ shown │ c │", "╰───────┴───╯" },
+    render("| A | B |\n|---|---|\n| [[X\\|shown]] | c |"))
+  local raw = render("| A | B |\n|---|---|\n| [[X|shown]] | c |")
+  truthy(select(2, raw[4]:gsub("│", "")) > 3, raw[4])
+end)
+
+test("tags may start with a digit unless they are all digits", function()
+  eq("\194\1602024recap\194\160", shown("#2024recap", { obsidian = true }))
+  eq("\194\160123abc\194\160", shown("#123abc", { obsidian = true }))
+  eq("#123", shown("#123", { obsidian = true }))
+end)
+
+test("wiki links with only a heading, or an empty alias", function()
+  eq("Heading and Note", shown("[[#Heading]] and [[Note|]]", { obsidian = true }))
+end)
+
+test("front matter: zero-indent lists, nested maps and lists, quotes", function()
+  local out = markdown.render({ "---", "tags:", "- one", "- two", "author:", "  name: A", "  org: X", "items:", "  - a", "    - b", "---" }, { width = 60, reflow = true })
+  eq("Properties", out[1])
+  truthy(out[2]:find("one", 1, true) and out[2]:find("two", 1, true), vim.inspect(out))
+  truthy(vim.tbl_contains(out, "author  name: A  org: X"), vim.inspect(out))
+  truthy(vim.tbl_contains(out, "items   a  b"), vim.inspect(out))
+  truthy(not vim.tbl_contains(out, "org  X"), "nested map is not a key")
+  eq("A B", markdown.render({ "---", 'title: "A B"', "---" }, { width = 60, reflow = true })[2]:gsub("^title%s+", ""):gsub("^\"", ""):gsub("\"$", ""))
+end)
+
+test("a top --- block that is not YAML stays Markdown", function()
+  local out = render("---\nHello world\n---\n")
+  truthy(not vim.tbl_contains(out, "Properties"), vim.inspect(out))
+  truthy(table.concat(out, "\n"):find("Hello world", 1, true))
+  truthy(not out[1]:find("[^─]"), out[1])
+end)
+
+test("properties and callout titles wrap at the window width", function()
+  local out = markdown.render({
+    "---", "aliases:", "  - a very long alias value that has to wrap somewhere", "tags:", "  - averylongtagname", "---",
+    "> [!tip] A callout title that is much longer than forty columns",
+  }, { width = 40, reflow = true })
+  for _, line in ipairs(out) do
+    truthy(vim.fn.strdisplaywidth(line) <= 40, line)
+  end
+  truthy(table.concat(out, "\n"):find("averylongtagname", 1, true))
+end)
+
+test("indented code that looks like a callout stays code", function()
+  local out = markdown.render({ "text", "", "    > [!tip]" }, { width = 60, reflow = false })
+  truthy(not table.concat(out, "\n"):find("✦", 1, true), vim.inspect(out))
+  truthy(table.concat(out, "\n"):find("> [!tip]", 1, true))
+end)

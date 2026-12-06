@@ -476,3 +476,63 @@ test("Obsidian off: styling is byte-for-byte the 7987b33 golden", function()
     end
   end
 end)
+
+test("GitHub callout colours match 7987b33, wiki links have fg + underline", function()
+  local links = { Note = "DiagnosticInfo", Tip = "DiagnosticOk", Important = "DiagnosticHint", Warning = "DiagnosticWarn", Caution = "DiagnosticError" }
+  for name, link in pairs(links) do
+    local a = vim.api.nvim_get_hl(0, { name = "DocviewCallout" .. name, link = false })
+    local b = vim.api.nvim_get_hl(0, { name = link, link = false })
+    eq(b.fg, a.fg, name)
+  end
+  local wiki = vim.api.nvim_get_hl(0, { name = "DocviewWikiLink", link = false })
+  truthy(wiki.fg, "wiki link fg")
+  truthy(wiki.underline, "wiki link underline")
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  vim.api.nvim_set_hl(0, "Normal", { fg = 0x101010, bg = 0xf0f0f0 })
+  vim.api.nvim_exec_autocmds("ColorScheme", {})
+  wiki = vim.api.nvim_get_hl(0, { name = "DocviewWikiLink", link = false })
+  truthy(wiki.fg and wiki.underline, "wiki link on a light background")
+  vim.api.nvim_set_hl(0, "Normal", { fg = normal.fg, bg = normal.bg })
+  vim.api.nvim_exec_autocmds("ColorScheme", {})
+  eq("Normal", vim.api.nvim_get_hl(0, { name = "DocviewPropertyValue" }).link)
+end)
+
+test("each tag pill is its own mark, with an untinted space between", function()
+  local note = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures/obsidian_note.lua")
+  local buf = buffer(note.note)
+  style.show(buf, note.note, true)
+  local tags = 0
+  for _, mark in ipairs(marks(buf)) do
+    tags = tags + (mark[4].hl_group == "DocviewTag" and 1 or 0)
+  end
+  eq(4, tags) -- terminal, projects, and two inline #tag pills
+  truthy(text(buf)[3]:find("\194\160 \194\160", 1, true), text(buf)[3])
+end)
+
+test("editing: # stays literal, and obsidian=false turns the new syntax off", function()
+  local buf = buffer({ "**bold** see #todo in C# code" })
+  style.edit(buf)
+  local line = text(buf)[1]
+  for at in line:gmatch("()#") do
+    for _, mark in ipairs(marks(buf)) do
+      local d = mark[4]
+      if d.conceal ~= nil and d.end_col and mark[3] < at and at <= d.end_col then
+        error("conceal covers # at " .. at)
+      end
+    end
+  end
+  style.stop(buf)
+
+  local docview = require("docview")
+  docview.config.markdown.obsidian = false
+  buf = buffer({ "> [!bug]", "> [[A|B]]" })
+  style.edit(buf)
+  local new_syntax = false
+  for _, mark in ipairs(marks(buf)) do
+    if mark[4].hl_group == "DocviewWikiLink" or mark[4].conceal == "B" then
+      new_syntax = true
+    end
+  end
+  docview.config.markdown.obsidian = true
+  truthy(not new_syntax, "no Obsidian styling with obsidian = false")
+end)

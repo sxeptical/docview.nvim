@@ -29,7 +29,7 @@ return {
         conceal = "▌",
         row = 13,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DiagnosticInfo",
             priority = 200
           } }
       }, {
@@ -37,7 +37,7 @@ return {
         conceal = "▌",
         row = 14,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DiagnosticInfo",
             priority = 200
           } }
       }, {
@@ -45,7 +45,7 @@ return {
         conceal = "▌",
         row = 32,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DiagnosticInfo",
             priority = 200
           } }
       }, {
@@ -53,7 +53,7 @@ return {
         conceal = "▌",
         row = 33,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DiagnosticInfo",
             priority = 200
           } }
       }, {
@@ -524,6 +524,13 @@ return {
           } }
       }, {
         col = 4,
+        row = 13,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
+          } }
+      }, {
+        col = 4,
         row = 22,
         stack = { {
             hl = "@markup.strong",
@@ -535,6 +542,13 @@ return {
         stack = { {
             hl = "DocviewInlineCode",
             priority = 110
+          } }
+      }, {
+        col = 4,
+        row = 32,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
           } }
       }, {
         col = 4,
@@ -559,6 +573,22 @@ return {
           } }
       }, {
         col = 5,
+        conceal = "o",
+        row = 13,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
+          } }
+      }, {
+        col = 5,
+        conceal = "o",
+        row = 32,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
+          } }
+      }, {
+        col = 5,
         row = 0,
         stack = { {
             hl = "@markup.strong",
@@ -599,6 +629,22 @@ return {
         stack = { {
             hl = "Comment",
             priority = 110
+          } }
+      }, {
+        col = 6,
+        conceal = "t",
+        row = 13,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
+          } }
+      }, {
+        col = 6,
+        conceal = "t",
+        row = 32,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
           } }
       }, {
         col = 6,
@@ -643,6 +689,22 @@ return {
         stack = { {
             hl = "@markup.strong",
             priority = 110
+          } }
+      }, {
+        col = 7,
+        conceal = "e",
+        row = 13,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
+          } }
+      }, {
+        col = 7,
+        conceal = "e",
+        row = 32,
+        stack = { {
+            hl = "DiagnosticInfo",
+            priority = 200
           } }
       }, {
         col = 7,
@@ -738,7 +800,7 @@ return {
           } }
       } },
     line_hl = {},
-    lines = { "# Heading *one*", "", "A paragraph with **bold**, *italic*, `code`, [link](https://example.com) and an entity &#x4E2D;.", "", "| Name | Value | Notes |", "|:-----|------:|:-----:|", "| 中文 | **1** | `x` 中 |", "| 汉字 | 2 | [l](https://e.co) |", "", "```lua", "local x = 1", "```", "", "> quoted **text**", "> second **line**", "", "- [x] done", "- [ ] to do", "", "~~~", "a **b**", "~~~", "## Heading **bold**   ", "", "Ends with **bold**   ", "", "A [link](https://e.co)   ", "", "`code`   ", "", "- [x] **done**   ", "", "> plain   ", "> **quoted**   ", "", "| Name | Value |", "| --- | --- |", "| **a**   | `b` |", "| [l](https://e.co)   | c   |", "", "hard break **bold**  ", "next line", "", "# Attr **head** {#id}   ", "", "```", "local x = 1   ", "   ", "```", "", "    indented code   " },
+    lines = { "# Heading *one*", "", "A paragraph with **bold**, *italic*, `code`, [link](https://example.com) and an entity &#x4E2D;.", "", "| Name | Value | Notes |", "|:-----|------:|:-----:|", "| 中文 | **1** | `x` 中 |", "| 汉字 | 2 | [l](https://e.co) |", "", "```lua", "local x = 1", "```", "", "> [!NOTE]", "> quoted **text**", "", "- [x] done", "- [ ] to do", "", "~~~", "a **b**", "~~~", "## Heading **bold**   ", "", "Ends with **bold**   ", "", "A [link](https://e.co)   ", "", "`code`   ", "", "- [x] **done**   ", "", "> [!NOTE]", "> **quoted**   ", "", "| Name | Value |", "| --- | --- |", "| **a**   | `b` |", "| [l](https://e.co)   | c   |", "", "hard break **bold**  ", "next line", "", "# Attr **head** {#id}   ", "", "```", "local x = 1   ", "   ", "```", "", "    indented code   " },
     signs = {},
     virt_lines = { {
         above = false,
@@ -886,19 +948,15 @@ return {
         col = 0,
         row = 14,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 0,
-        row = 16,
-        stack = { {
-            hl = "@markup.list.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 0,
-        row = 17,
+        row = 18,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
@@ -907,12 +965,19 @@ return {
         col = 0,
         row = 19,
         stack = { {
-            hl = "@markup.raw.block.markdown",
+            hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 0,
         row = 21,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 0,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -922,14 +987,14 @@ return {
           } }
       }, {
         col = 0,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 0,
-        row = 28,
+        row = 30,
         stack = { {
             hl = "@markup.raw.markdown_inline",
             priority = 101
@@ -939,44 +1004,26 @@ return {
           } }
       }, {
         col = 0,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 0,
-        row = 32,
+        row = 34,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
-          } }
-      }, {
-        col = 0,
-        row = 33,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 0,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 0,
         row = 36,
         stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 0,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
+            hl = "@markup.strong",
             priority = 101
           } }
       }, {
@@ -1002,7 +1049,28 @@ return {
           } }
       }, {
         col = 0,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 0,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 0,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 0,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1012,16 +1080,9 @@ return {
           } }
       }, {
         col = 0,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 0,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -1034,6 +1095,13 @@ return {
       }, {
         col = 0,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 0,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -1101,19 +1169,15 @@ return {
         col = 1,
         row = 14,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 1,
-        row = 16,
-        stack = { {
-            hl = "@markup.list.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 1,
-        row = 17,
+        row = 18,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
@@ -1122,12 +1186,19 @@ return {
         col = 1,
         row = 19,
         stack = { {
-            hl = "@markup.raw.block.markdown",
+            hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 1,
         row = 21,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 1,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -1137,14 +1208,14 @@ return {
           } }
       }, {
         col = 1,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 1,
-        row = 28,
+        row = 30,
         stack = { {
             hl = "@markup.raw.markdown_inline",
             priority = 101
@@ -1154,44 +1225,26 @@ return {
           } }
       }, {
         col = 1,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 1,
-        row = 32,
+        row = 34,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
-          } }
-      }, {
-        col = 1,
-        row = 33,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 1,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 1,
         row = 36,
         stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 1,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
+            hl = "@markup.strong",
             priority = 101
           } }
       }, {
@@ -1217,7 +1270,28 @@ return {
           } }
       }, {
         col = 1,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 1,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 1,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 1,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1227,16 +1301,9 @@ return {
           } }
       }, {
         col = 1,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 1,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -1249,6 +1316,13 @@ return {
       }, {
         col = 1,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 1,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -1317,7 +1391,14 @@ return {
           } }
       }, {
         col = 10,
-        row = 21,
+        row = 16,
+        stack = { {
+            hl = "@markup.strong",
+            priority = 101
+          } }
+      }, {
+        col = 10,
+        row = 23,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -1330,37 +1411,16 @@ return {
           } }
       }, {
         col = 10,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 10,
-        row = 24,
+        row = 26,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 10,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 10,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 10,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -1386,7 +1446,28 @@ return {
           } }
       }, {
         col = 10,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 10,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 10,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 10,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1396,16 +1477,9 @@ return {
           } }
       }, {
         col = 10,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 10,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -1418,6 +1492,13 @@ return {
       }, {
         col = 10,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 10,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -1466,14 +1547,7 @@ return {
           } }
       }, {
         col = 11,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 11,
-        row = 21,
+        row = 23,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -1486,37 +1560,16 @@ return {
           } }
       }, {
         col = 11,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 11,
-        row = 24,
+        row = 26,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 11,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 11,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 11,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -1542,14 +1595,35 @@ return {
           } }
       }, {
         col = 11,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 11,
         row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 11,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 11,
+        row = 45,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 11,
-        row = 45,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1559,7 +1633,7 @@ return {
           } }
       }, {
         col = 11,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1573,7 +1647,7 @@ return {
           } }
       }, {
         col = 11,
-        row = 51,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -1622,44 +1696,16 @@ return {
           } }
       }, {
         col = 12,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 12,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 12,
-        row = 24,
+        row = 26,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 12,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 12,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 12,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -1685,14 +1731,35 @@ return {
           } }
       }, {
         col = 12,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 12,
         row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 12,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 12,
+        row = 45,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 12,
-        row = 45,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1702,7 +1769,7 @@ return {
           } }
       }, {
         col = 12,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1716,7 +1783,7 @@ return {
           } }
       }, {
         col = 12,
-        row = 51,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -1765,49 +1832,42 @@ return {
           } }
       }, {
         col = 13,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 13,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 13,
-        row = 24,
+        row = 26,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 13,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 13,
-        row = 36,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 13,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 13,
         row = 38,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 13,
+        row = 39,
+        stack = { {
+            hl = "@markup.strong",
+            priority = 101
+          } }
+      }, {
+        col = 13,
+        row = 40,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 13,
+        row = 41,
         stack = { {
             hl = "@markup.raw.markdown_inline",
             priority = 101
@@ -1817,21 +1877,21 @@ return {
           } }
       }, {
         col = 13,
-        row = 40,
+        row = 43,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 13,
-        row = 42,
+        row = 45,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 13,
-        row = 45,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1841,7 +1901,7 @@ return {
           } }
       }, {
         col = 13,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1855,7 +1915,7 @@ return {
           } }
       }, {
         col = 13,
-        row = 51,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -1904,37 +1964,23 @@ return {
           } }
       }, {
         col = 14,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 14,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 14,
-        row = 35,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 14,
-        row = 36,
+        row = 39,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 14,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -1946,14 +1992,21 @@ return {
           } }
       }, {
         col = 14,
-        row = 42,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 14,
+        row = 45,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 14,
-        row = 45,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1963,7 +2016,7 @@ return {
           } }
       }, {
         col = 14,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -1977,7 +2030,7 @@ return {
           } }
       }, {
         col = 14,
-        row = 51,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -2026,30 +2079,23 @@ return {
           } }
       }, {
         col = 15,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 15,
-        row = 35,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 15,
-        row = 36,
+        row = 39,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 15,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -2061,7 +2107,14 @@ return {
           } }
       }, {
         col = 15,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 15,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2075,7 +2128,7 @@ return {
           } }
       }, {
         col = 15,
-        row = 51,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -2110,30 +2163,23 @@ return {
           } }
       }, {
         col = 16,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 16,
-        row = 35,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 16,
-        row = 36,
+        row = 39,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 16,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -2145,7 +2191,14 @@ return {
           } }
       }, {
         col = 16,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 16,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2159,7 +2212,7 @@ return {
           } }
       }, {
         col = 16,
-        row = 51,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -2194,7 +2247,7 @@ return {
           } }
       }, {
         col = 17,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -2208,23 +2261,16 @@ return {
           } }
       }, {
         col = 17,
-        row = 35,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 17,
-        row = 36,
+        row = 39,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 17,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -2236,7 +2282,14 @@ return {
           } }
       }, {
         col = 17,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 17,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2278,7 +2331,7 @@ return {
           } }
       }, {
         col = 18,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -2288,27 +2341,6 @@ return {
         row = 3,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 18,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 18,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 18,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -2334,7 +2366,28 @@ return {
           } }
       }, {
         col = 18,
-        row = 46,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 18,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 18,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 18,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2376,7 +2429,7 @@ return {
           } }
       }, {
         col = 19,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -2386,27 +2439,6 @@ return {
         row = 3,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 19,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 19,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 19,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -2432,7 +2464,28 @@ return {
           } }
       }, {
         col = 19,
-        row = 46,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 19,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 19,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 19,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2500,19 +2553,15 @@ return {
         col = 2,
         row = 14,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 2,
-        row = 16,
-        stack = { {
-            hl = "@markup.list.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 2,
-        row = 17,
+        row = 18,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
@@ -2521,12 +2570,19 @@ return {
         col = 2,
         row = 19,
         stack = { {
-            hl = "@markup.raw.block.markdown",
+            hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 2,
         row = 21,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 2,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -2536,22 +2592,22 @@ return {
           } }
       }, {
         col = 2,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 2,
-        row = 26,
-        stack = { {
-            hl = "@markup.link.label",
             priority = 101
           } }
       }, {
         col = 2,
         row = 28,
         stack = { {
+            hl = "@markup.link.label",
+            priority = 101
+          } }
+      }, {
+        col = 2,
+        row = 30,
+        stack = { {
             hl = "@markup.raw.markdown_inline",
             priority = 101
           }, {
@@ -2560,44 +2616,26 @@ return {
           } }
       }, {
         col = 2,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 2,
-        row = 32,
+        row = 34,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
-          } }
-      }, {
-        col = 2,
-        row = 33,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 2,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 2,
         row = 36,
         stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 2,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
+            hl = "@markup.strong",
             priority = 101
           } }
       }, {
@@ -2623,7 +2661,28 @@ return {
           } }
       }, {
         col = 2,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 2,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 2,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 2,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2633,16 +2692,9 @@ return {
           } }
       }, {
         col = 2,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 2,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -2661,6 +2713,13 @@ return {
           } }
       }, {
         col = 2,
+        row = 54,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 2,
         row = 6,
         stack = { {
             hl = "DocviewBorder",
@@ -2703,7 +2762,7 @@ return {
           } }
       }, {
         col = 20,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -2713,27 +2772,6 @@ return {
         row = 3,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 20,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 20,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 20,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -2759,7 +2797,28 @@ return {
           } }
       }, {
         col = 20,
-        row = 46,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 20,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 20,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 20,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2815,30 +2874,9 @@ return {
           } }
       }, {
         col = 21,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 21,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 21,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 21,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -2864,7 +2902,28 @@ return {
           } }
       }, {
         col = 21,
-        row = 46,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 21,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 21,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 21,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -2920,21 +2979,14 @@ return {
           } }
       }, {
         col = 22,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 22,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 22,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -2948,7 +3000,14 @@ return {
           } }
       }, {
         col = 22,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 22,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3004,14 +3063,7 @@ return {
           } }
       }, {
         col = 23,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 23,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3025,14 +3077,7 @@ return {
           } }
       }, {
         col = 23,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 23,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3046,7 +3091,14 @@ return {
           } }
       }, {
         col = 23,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 23,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3102,14 +3154,7 @@ return {
           } }
       }, {
         col = 24,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 24,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3123,14 +3168,7 @@ return {
           } }
       }, {
         col = 24,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 24,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3144,7 +3182,14 @@ return {
           } }
       }, {
         col = 24,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 24,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3200,14 +3245,7 @@ return {
           } }
       }, {
         col = 25,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 25,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3221,14 +3259,7 @@ return {
           } }
       }, {
         col = 25,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 25,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3242,7 +3273,14 @@ return {
           } }
       }, {
         col = 25,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 25,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3294,14 +3332,7 @@ return {
           } }
       }, {
         col = 26,
-        row = 14,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 26,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3315,14 +3346,7 @@ return {
           } }
       }, {
         col = 26,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 26,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3336,7 +3360,14 @@ return {
           } }
       }, {
         col = 26,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 26,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3378,7 +3409,7 @@ return {
           } }
       }, {
         col = 27,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3392,14 +3423,7 @@ return {
           } }
       }, {
         col = 27,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 27,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3413,7 +3437,14 @@ return {
           } }
       }, {
         col = 27,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 27,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3462,7 +3493,7 @@ return {
           } }
       }, {
         col = 28,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3476,14 +3507,7 @@ return {
           } }
       }, {
         col = 28,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 28,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3497,7 +3521,14 @@ return {
           } }
       }, {
         col = 28,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 28,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3539,21 +3570,14 @@ return {
           } }
       }, {
         col = 29,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 29,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 29,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3567,7 +3591,14 @@ return {
           } }
       }, {
         col = 29,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 29,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3628,19 +3659,15 @@ return {
         col = 3,
         row = 14,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 3,
-        row = 16,
-        stack = { {
-            hl = "@markup.list.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 3,
-        row = 17,
+        row = 18,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
@@ -3649,12 +3676,19 @@ return {
         col = 3,
         row = 19,
         stack = { {
-            hl = "@markup.raw.block.markdown",
+            hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 3,
         row = 21,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 3,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3664,22 +3698,22 @@ return {
           } }
       }, {
         col = 3,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 3,
-        row = 26,
-        stack = { {
-            hl = "@markup.link.label",
             priority = 101
           } }
       }, {
         col = 3,
         row = 28,
         stack = { {
+            hl = "@markup.link.label",
+            priority = 101
+          } }
+      }, {
+        col = 3,
+        row = 30,
+        stack = { {
             hl = "@markup.raw.markdown_inline",
             priority = 101
           }, {
@@ -3688,44 +3722,26 @@ return {
           } }
       }, {
         col = 3,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.list.markdown",
             priority = 101
           } }
       }, {
         col = 3,
-        row = 32,
+        row = 34,
         stack = { {
-            hl = "DocviewBorder",
+            hl = "DocviewCalloutNote",
             priority = 101
-          } }
-      }, {
-        col = 3,
-        row = 33,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 3,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 3,
         row = 36,
         stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 3,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
+            hl = "@markup.strong",
             priority = 101
           } }
       }, {
@@ -3751,7 +3767,28 @@ return {
           } }
       }, {
         col = 3,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 3,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 3,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 3,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3761,16 +3798,9 @@ return {
           } }
       }, {
         col = 3,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 3,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -3789,6 +3819,13 @@ return {
           } }
       }, {
         col = 3,
+        row = 54,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 3,
         row = 6,
         stack = { {
             hl = "DocviewBorder",
@@ -3831,21 +3868,14 @@ return {
           } }
       }, {
         col = 30,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 30,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 30,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3859,7 +3889,14 @@ return {
           } }
       }, {
         col = 30,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 30,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -3908,7 +3945,7 @@ return {
           } }
       }, {
         col = 31,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -3925,14 +3962,7 @@ return {
           } }
       }, {
         col = 31,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 31,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -3946,7 +3976,14 @@ return {
           } }
       }, {
         col = 31,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 31,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4002,7 +4039,7 @@ return {
           } }
       }, {
         col = 32,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -4019,14 +4056,7 @@ return {
           } }
       }, {
         col = 32,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 32,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4040,7 +4070,14 @@ return {
           } }
       }, {
         col = 32,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 32,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4082,7 +4119,7 @@ return {
           } }
       }, {
         col = 33,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -4099,14 +4136,7 @@ return {
           } }
       }, {
         col = 33,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 33,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4120,7 +4150,14 @@ return {
           } }
       }, {
         col = 33,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 33,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4162,7 +4199,7 @@ return {
           } }
       }, {
         col = 34,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -4179,14 +4216,7 @@ return {
           } }
       }, {
         col = 34,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 34,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4200,7 +4230,14 @@ return {
           } }
       }, {
         col = 34,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 34,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4235,21 +4272,14 @@ return {
           } }
       }, {
         col = 35,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 35,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 35,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4263,7 +4293,14 @@ return {
           } }
       }, {
         col = 35,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 35,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4291,14 +4328,7 @@ return {
           } }
       }, {
         col = 36,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 36,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4312,7 +4342,14 @@ return {
           } }
       }, {
         col = 36,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 36,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4347,14 +4384,7 @@ return {
           } }
       }, {
         col = 37,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 37,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4368,7 +4398,14 @@ return {
           } }
       }, {
         col = 37,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 37,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4403,14 +4440,7 @@ return {
           } }
       }, {
         col = 38,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 38,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4424,7 +4454,14 @@ return {
           } }
       }, {
         col = 38,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 38,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4459,14 +4496,7 @@ return {
           } }
       }, {
         col = 39,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 39,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4480,7 +4510,14 @@ return {
           } }
       }, {
         col = 39,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 39,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4532,14 +4569,24 @@ return {
           } }
       }, {
         col = 4,
-        row = 19,
+        row = 14,
+        stack = { {
+            hl = "DocviewCalloutNote",
+            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
+          } }
+      }, {
+        col = 4,
+        row = 21,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
         col = 4,
-        row = 21,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -4549,38 +4596,34 @@ return {
           } }
       }, {
         col = 4,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 4,
-        row = 26,
+        row = 28,
         stack = { {
             hl = "@markup.link.label",
             priority = 101
           } }
       }, {
         col = 4,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 4,
-        row = 33,
+        row = 34,
         stack = { {
-            hl = "@markup.strong",
+            hl = "DocviewCalloutNote",
             priority = 101
-          } }
-      }, {
-        col = 4,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 4,
@@ -4591,23 +4634,16 @@ return {
           } }
       }, {
         col = 4,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 4,
-        row = 38,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 4,
         row = 39,
         stack = { {
-            hl = "@markup.link.label",
+            hl = "@markup.strong",
             priority = 101
           } }
       }, {
@@ -4619,7 +4655,28 @@ return {
           } }
       }, {
         col = 4,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "@markup.strong",
+            priority = 101
+          } }
+      }, {
+        col = 4,
+        row = 42,
+        stack = { {
+            hl = "@markup.link.label",
+            priority = 101
+          } }
+      }, {
+        col = 4,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 4,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4629,16 +4686,9 @@ return {
           } }
       }, {
         col = 4,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 4,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -4651,6 +4701,13 @@ return {
       }, {
         col = 4,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 4,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -4685,14 +4742,7 @@ return {
           } }
       }, {
         col = 40,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 40,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4706,7 +4756,14 @@ return {
           } }
       }, {
         col = 40,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 40,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4734,14 +4791,7 @@ return {
           } }
       }, {
         col = 41,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 41,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4755,7 +4805,14 @@ return {
           } }
       }, {
         col = 41,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 41,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4783,14 +4840,7 @@ return {
           } }
       }, {
         col = 42,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 42,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4804,7 +4854,14 @@ return {
           } }
       }, {
         col = 42,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 42,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4832,14 +4889,7 @@ return {
           } }
       }, {
         col = 43,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 43,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4853,7 +4903,14 @@ return {
           } }
       }, {
         col = 43,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 43,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4881,14 +4938,7 @@ return {
           } }
       }, {
         col = 44,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 44,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4902,7 +4952,14 @@ return {
           } }
       }, {
         col = 44,
-        row = 46,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 44,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -4930,14 +4987,7 @@ return {
           } }
       }, {
         col = 45,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 45,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4945,6 +4995,13 @@ return {
       }, {
         col = 45,
         row = 40,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 45,
+        row = 43,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4972,14 +5029,7 @@ return {
           } }
       }, {
         col = 46,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 46,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -4987,6 +5037,13 @@ return {
       }, {
         col = 46,
         row = 40,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 46,
+        row = 43,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -5014,14 +5071,7 @@ return {
           } }
       }, {
         col = 47,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 47,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -5029,6 +5079,13 @@ return {
       }, {
         col = 47,
         row = 40,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 47,
+        row = 43,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
@@ -5122,14 +5179,24 @@ return {
           } }
       }, {
         col = 5,
-        row = 19,
+        row = 14,
+        stack = { {
+            hl = "DocviewCalloutNote",
+            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
+          } }
+      }, {
+        col = 5,
+        row = 21,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
         col = 5,
-        row = 21,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -5139,38 +5206,34 @@ return {
           } }
       }, {
         col = 5,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 5,
-        row = 26,
+        row = 28,
         stack = { {
             hl = "@markup.link.label",
             priority = 101
           } }
       }, {
         col = 5,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 5,
-        row = 33,
+        row = 34,
         stack = { {
-            hl = "@markup.strong",
+            hl = "DocviewCalloutNote",
             priority = 101
-          } }
-      }, {
-        col = 5,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 5,
@@ -5181,9 +5244,16 @@ return {
           } }
       }, {
         col = 5,
-        row = 37,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 5,
+        row = 39,
+        stack = { {
+            hl = "@markup.strong",
             priority = 101
           } }
       }, {
@@ -5195,7 +5265,14 @@ return {
           } }
       }, {
         col = 5,
-        row = 45,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 5,
+        row = 48,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -5208,16 +5285,9 @@ return {
           } }
       }, {
         col = 5,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 5,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -5230,6 +5300,13 @@ return {
       }, {
         col = 5,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 5,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -5491,14 +5568,24 @@ return {
           } }
       }, {
         col = 6,
-        row = 19,
+        row = 14,
+        stack = { {
+            hl = "DocviewCalloutNote",
+            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
+          } }
+      }, {
+        col = 6,
+        row = 21,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
         col = 6,
-        row = 21,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -5508,44 +5595,40 @@ return {
           } }
       }, {
         col = 6,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 6,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 6,
-        row = 33,
+        row = 34,
         stack = { {
-            hl = "@markup.strong",
+            hl = "DocviewCalloutNote",
             priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 6,
-        row = 35,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 6,
-        row = 36,
+        row = 39,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 6,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -5557,7 +5640,14 @@ return {
           } }
       }, {
         col = 6,
-        row = 45,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 6,
+        row = 48,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -5570,16 +5660,9 @@ return {
           } }
       }, {
         col = 6,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 6,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -5592,6 +5675,13 @@ return {
       }, {
         col = 6,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 6,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -5853,7 +5943,24 @@ return {
           } }
       }, {
         col = 7,
-        row = 21,
+        row = 14,
+        stack = { {
+            hl = "DocviewCalloutNote",
+            priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
+          } }
+      }, {
+        col = 7,
+        row = 16,
+        stack = { {
+            hl = "@markup.strong",
+            priority = 101
+          } }
+      }, {
+        col = 7,
+        row = 23,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
@@ -5863,44 +5970,40 @@ return {
           } }
       }, {
         col = 7,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
             priority = 101
           } }
       }, {
         col = 7,
-        row = 30,
+        row = 32,
         stack = { {
             hl = "@markup.strong",
             priority = 101
           } }
       }, {
         col = 7,
-        row = 33,
+        row = 34,
         stack = { {
-            hl = "@markup.strong",
+            hl = "DocviewCalloutNote",
             priority = 101
+          }, {
+            hl = "DocviewHeadingBold",
+            priority = 102
           } }
       }, {
         col = 7,
-        row = 35,
+        row = 38,
         stack = { {
             hl = "DocviewBorder",
             priority = 101
           } }
       }, {
         col = 7,
-        row = 36,
+        row = 39,
         stack = { {
             hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 7,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -5912,7 +6015,14 @@ return {
           } }
       }, {
         col = 7,
-        row = 45,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 7,
+        row = 48,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -5925,16 +6035,9 @@ return {
           } }
       }, {
         col = 7,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 7,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -5947,6 +6050,13 @@ return {
       }, {
         col = 7,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 7,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -6043,7 +6153,14 @@ return {
           } }
       }, {
         col = 8,
-        row = 21,
+        row = 16,
+        stack = { {
+            hl = "@markup.strong",
+            priority = 101
+          } }
+      }, {
+        col = 8,
+        row = 23,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -6056,37 +6173,9 @@ return {
           } }
       }, {
         col = 8,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 8,
-        row = 33,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 8,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 8,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 8,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -6112,7 +6201,28 @@ return {
           } }
       }, {
         col = 8,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 8,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 8,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 8,
+        row = 48,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -6125,16 +6235,9 @@ return {
           } }
       }, {
         col = 8,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 8,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -6147,6 +6250,13 @@ return {
       }, {
         col = 8,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 8,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -6201,7 +6311,14 @@ return {
           } }
       }, {
         col = 9,
-        row = 21,
+        row = 16,
+        stack = { {
+            hl = "@markup.strong",
+            priority = 101
+          } }
+      }, {
+        col = 9,
+        row = 23,
         stack = { {
             hl = "@markup.strong",
             priority = 101
@@ -6214,37 +6331,9 @@ return {
           } }
       }, {
         col = 9,
-        row = 22,
+        row = 24,
         stack = { {
             hl = "@markup.heading.2.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 9,
-        row = 33,
-        stack = { {
-            hl = "@markup.strong",
-            priority = 101
-          } }
-      }, {
-        col = 9,
-        row = 35,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 9,
-        row = 36,
-        stack = { {
-            hl = "DocviewBorder",
-            priority = 101
-          } }
-      }, {
-        col = 9,
-        row = 37,
-        stack = { {
-            hl = "DocviewBorder",
             priority = 101
           } }
       }, {
@@ -6270,7 +6359,28 @@ return {
           } }
       }, {
         col = 9,
-        row = 45,
+        row = 41,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 9,
+        row = 42,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 9,
+        row = 43,
+        stack = { {
+            hl = "DocviewBorder",
+            priority = 101
+          } }
+      }, {
+        col = 9,
+        row = 48,
         stack = { {
             hl = "@markup.heading.1.markdown",
             priority = 101
@@ -6280,16 +6390,9 @@ return {
           } }
       }, {
         col = 9,
-        row = 46,
+        row = 49,
         stack = { {
             hl = "@markup.heading.1.markdown",
-            priority = 101
-          } }
-      }, {
-        col = 9,
-        row = 48,
-        stack = { {
-            hl = "@markup.raw.block.markdown",
             priority = 101
           } }
       }, {
@@ -6302,6 +6405,13 @@ return {
       }, {
         col = 9,
         row = 51,
+        stack = { {
+            hl = "@markup.raw.block.markdown",
+            priority = 101
+          } }
+      }, {
+        col = 9,
+        row = 54,
         stack = { {
             hl = "@markup.raw.block.markdown",
             priority = 101
@@ -6321,8 +6431,32 @@ return {
             priority = 101
           } }
       } },
-    line_hl = {},
-    lines = { "Heading one", "━━━━━━━━━━━", "", "A paragraph with bold, italic, code, link and an entity 中.", "", "╭──────┬───────┬───────╮", "│ Name │ Value │ Notes │", "├──────┼───────┼───────┤", "│ 中文 │     1 │ x 中  │", "│ 汉字 │     2 │   l   │", "╰──────┴───────┴───────╯", "", "local x = 1", "", "▌ quoted text second line", "", "☑ done", "☐ to do", "", "a **b**", "", "Heading bold", "────────────", "", "Ends with bold", "", "A link", "", "code", "", "☑ done", "", "▌ plain", "▌ quoted", "", "╭──────┬───────╮", "│ Name │ Value │", "├──────┼───────┤", "│ a    │ b     │", "│ l    │ c     │", "╰──────┴───────╯", "", "hard break bold", "next line", "", "Attr head {#id}", "━━━━━━━━━━━━━━━", "", "local x = 1", "", "", "    indented code" },
+    line_hl = { {
+        hl = "DocviewCalloutNoteBg",
+        priority = 4096,
+        row = 14
+      }, {
+        hl = "DocviewCalloutNoteBg",
+        priority = 4096,
+        row = 15
+      }, {
+        hl = "DocviewCalloutNoteBg",
+        priority = 4096,
+        row = 16
+      }, {
+        hl = "DocviewCalloutNoteBg",
+        priority = 4096,
+        row = 34
+      }, {
+        hl = "DocviewCalloutNoteBg",
+        priority = 4096,
+        row = 35
+      }, {
+        hl = "DocviewCalloutNoteBg",
+        priority = 4096,
+        row = 36
+      } },
+    lines = { "Heading one", "━━━━━━━━━━━", "", "A paragraph with bold, italic, code, link and an entity 中.", "", "╭──────┬───────┬───────╮", "│ Name │ Value │ Notes │", "├──────┼───────┼───────┤", "│ 中文 │     1 │ x 中  │", "│ 汉字 │     2 │   l   │", "╰──────┴───────┴───────╯", "", "local x = 1", "", "✎ Note", "", "quoted text", "", "☑ done", "☐ to do", "", "a **b**", "", "Heading bold", "────────────", "", "Ends with bold", "", "A link", "", "code", "", "☑ done", "", "✎ Note", "", "quoted", "", "╭──────┬───────╮", "│ Name │ Value │", "├──────┼───────┤", "│ a    │ b     │", "│ l    │ c     │", "╰──────┴───────╯", "", "hard break bold", "next line", "", "Attr head {#id}", "━━━━━━━━━━━━━━━", "", "local x = 1", "", "", "    indented code" },
     signs = {},
     virt_lines = {},
     virt_text = {}

@@ -59,12 +59,19 @@ local function set_colors()
   end
   link("DocviewProperty", "Title")
   link("DocviewPropertyKey", "Comment")
-  link("DocviewPropertyValue", "String")
-  link("DocviewWikiLink", "Underlined")
+  link("DocviewPropertyValue", "Normal")
   vim.api.nvim_set_hl(0, "DocviewHeadingBold", { bold = true, default = true })
-  local wiki = fg_of("@markup.link")
+  local wiki
+  for _, name in ipairs({ "@markup.link.label", "@markup.link", "Underlined", "Identifier" }) do
+    wiki = fg_of(name)
+    if wiki then
+      break
+    end
+  end
   if wiki then
     vim.api.nvim_set_hl(0, "DocviewWikiLink", { fg = wiki, underline = true, default = true })
+  else
+    link("DocviewWikiLink", "Underlined")
   end
   local tag = fg_of("Special")
   if tag and normal.bg then
@@ -94,6 +101,12 @@ vim.api.nvim_create_autocmd("ColorScheme", {
 })
 
 local group = vim.api.nvim_create_augroup("docview.style", { clear = true })
+
+local function obsidian()
+  local dv = package.loaded["docview"]
+  local md = dv and dv.config and dv.config.markdown
+  return not md or md.obsidian ~= false
+end
 
 function M.enabled()
   return require("docview").config.style_markdown
@@ -355,7 +368,7 @@ local function tokens(text, treesitter)
     if cached > 5000 then
       token_cache, cached = {}, 0
     end
-    local toks, any = markdown.inline(text, { edit = true, treesitter = treesitter, html = true, wiki = true }), false
+    local toks, any = markdown.inline(text, { edit = true, treesitter = treesitter, html = true, wiki = obsidian() }), false
     for _, tok in ipairs(toks) do
       any = any or tok.text ~= text:sub(tok.s, tok.e)
     end
@@ -420,7 +433,7 @@ local callouts = {
   INFO = "DiagnosticInfo", TODO = "DiagnosticInfo", TIP = "DiagnosticOk", HINT = "DiagnosticOk",
   IMPORTANT = "DiagnosticHint", SUCCESS = "DiagnosticOk", CHECK = "DiagnosticOk", DONE = "DiagnosticOk",
   QUESTION = "DiagnosticWarn", HELP = "DiagnosticWarn", FAQ = "DiagnosticWarn", WARNING = "DiagnosticWarn",
-  CAUTION = "DiagnosticWarn", ATTENTION = "DiagnosticWarn", FAILURE = "DiagnosticError", FAIL = "DiagnosticError",
+  CAUTION = "DiagnosticError", ATTENTION = "DiagnosticWarn", FAILURE = "DiagnosticError", FAIL = "DiagnosticError",
   MISSING = "DiagnosticError", DANGER = "DiagnosticError", ERROR = "DiagnosticError", BUG = "DiagnosticError",
   EXAMPLE = "DiagnosticOk", QUOTE = "DiagnosticInfo", CITE = "DiagnosticInfo",
 }
@@ -891,8 +904,18 @@ function M.decorate(buf)
         local from = 1
         local hashes = (lead <= 3 and first == 35) and line:match("^ ? ? ?#+%s+") or nil
         local quote = line:find(">", 1, true) and line:match("^[ >]*>") or ""
-        local kind = quote ~= "" and line:match("^%s*%[!(%a+)%]%s*$", #quote + 1)
-        callout = quote ~= "" and (kind and (callouts[kind:upper()] or "DiagnosticInfo") or callout) or nil
+        local modern = obsidian()
+        local kind, fold
+        if modern then
+          kind, fold = quote ~= "" and line:match("^%s*%[!(%a+)%]([%+%-]?).*$", #quote + 1)
+        else
+          kind = quote ~= "" and line:match("^%s*%[!(%a+)%]%s*$", #quote + 1)
+        end
+        local legacy = {
+          NOTE = "DiagnosticInfo", TIP = "DiagnosticOk", IMPORTANT = "DiagnosticHint",
+          WARNING = "DiagnosticWarn", CAUTION = "DiagnosticError",
+        }
+        callout = quote ~= "" and (kind and (modern and (callouts[kind:upper()] or "DiagnosticInfo") or legacy[kind:upper()] or callout) or callout) or nil
         for pos in quote:gmatch("()>") do
           conceal(lnum, pos, pos, "▌", callout or BORDER)
         end
@@ -905,6 +928,9 @@ function M.decorate(buf)
             conceal(lnum, at + 1 + k, at + 1 + k, kind:sub(k, k):lower(), callout)
           end
           conceal(lnum, at + 2 + #kind, at + 2 + #kind)
+          if fold and fold ~= "" then
+            conceal(lnum, at + 3 + #kind, at + 3 + #kind)
+          end
           lnum = lnum + 1
           goto continue
         end

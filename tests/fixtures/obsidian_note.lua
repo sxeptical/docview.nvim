@@ -15,7 +15,7 @@ M.note = {
 M.rendered = {
   "Properties",
   "title    My Note",
-  "tags     \194\160terminal\194\160\194\160projects\194\160",
+  "tags     \194\160terminal\194\160 \194\160projects\194\160",
   "aliases  First  Second",
   "",
   "Some text with \194\160tag\194\160 and Alias and Other > Heading and",
