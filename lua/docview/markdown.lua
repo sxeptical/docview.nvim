@@ -11,7 +11,7 @@ local BORDER = "DocviewBorder"
 -- Bytes at which M.inline has something to do; a string without them is plain text. The
 -- table is much faster to test in a byte loop than a Lua pattern is to search with.
 local SPECIAL = {}
-for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36 }) do
+for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36, 35 }) do
   SPECIAL[b] = true
 end
 
@@ -162,6 +162,36 @@ end
 --- `opts.reflow`: a line break in the source is just a space.
 --- `opts.html`: tags of HTML are markup too.
 --- A token's `label` is to be shown where its markup would leave nothing to see (pictures).
+local function tag_byte(b)
+  return b and ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+    or b == 95 or b == 45 or b == 47 or b >= 128)
+end
+
+-- End of an Obsidian #tag at `pos`, or nil when this # is not one.
+local function tag_end(src, pos)
+  local before = pos > 1 and src:byte(pos - 1)
+  if tag_byte(before) then
+    return
+  end
+  local first = src:byte(pos + 1)
+  if not first or (first >= 48 and first <= 57) or not tag_byte(first) then
+    return
+  end
+  local i = pos + 2
+  while tag_byte(src:byte(i)) do
+    i = i + 1
+  end
+  local j = pos - 1
+  while j >= 1 and src:byte(j) ~= 32 and src:byte(j) ~= 9 and src:byte(j) ~= 10 do
+    j = j - 1
+  end
+  if src:sub(j + 1, pos - 1):find("://", 1, true) then
+    return
+  end
+  return i - 1
+end
+
+
 function M.inline(src, opts)
   opts = opts or {}
   local toks, delims = {}, {}
@@ -200,6 +230,45 @@ function M.inline(src, opts)
     end
   end
 
+local function wiki_link(src, pos, embed)
+  local from = pos + (embed and 3 or 2)
+  local close = src:find("]]", from, true)
+  if not close then
+    return
+  end
+  local inner = src:sub(from, close - 1)
+  if opts.edit then
+    -- Keep the source text that is shown; only the brackets (and a target before an
+    -- alias) are hidden, so conceal never has to stand in for several characters.
+    if embed then
+      push(pos, from - 1, "")
+    else
+      local bar = inner:find("|", 1, true)
+      if bar then
+        push(pos, from + bar - 1, "")
+        push(from + bar, close - 1, nil, "DocviewWikiLink")
+      else
+        push(pos, from - 1, "")
+        push(from, close - 1, nil, "DocviewWikiLink")
+      end
+    end
+    push(close, close + 1, "")
+    return close + 1
+  end
+  local display
+  if embed then
+    display = inner:match("^([^|#]*)")
+  else
+    local target, alias = inner:match("^(.-)|(.*)$")
+    target = target or inner
+    display = alias or (target:gsub("#", " > "))
+  end
+  push(pos, pos + (embed and 2 or 1), "")
+  push(from, close - 1, display, "DocviewWikiLink")
+  push(close, close + 1, "")
+  return close + 1
+end
+
   -- `[text](url "title")` or `![alt](url)` with its bracket at `open`; returns its end.
   local function link(pos, open)
     local close = closing(src, open, "[", "]")
@@ -215,6 +284,8 @@ function M.inline(src, opts)
         -- Pandoc's attributes (the size of an image) right after it.
         local attrs = opts.edit and src:match("^%b{}", last + 1)
         last = last + (attrs and #attrs or 0)
+        local tags = opts.obsidian
+        opts.obsidian = false
         if image and not opts.edit then
           push(pos, open, "[image" .. (close > open + 1 and ": " or ""), "@markup.link")
           nested(open + 1, close - 1, "@markup.link")
@@ -227,6 +298,7 @@ function M.inline(src, opts)
             toks[#toks].label = "[image]"
           end
         end
+        opts.obsidian = tags
         return last
       end
     end
@@ -355,9 +427,25 @@ function M.inline(src, opts)
         done = e
       end
     elseif c == "[" then
-      done = link(pos, pos)
+      if opts.obsidian or opts.wiki then
+        done = wiki_link(src, pos, false)
+      end
+      if not done then
+        done = link(pos, pos)
+      end
     elseif c == "!" then
-      done = src:sub(pos + 1, pos + 1) == "[" and link(pos, pos + 1) or nil
+      if (opts.obsidian or opts.wiki) and src:byte(pos + 1) == 91 and src:byte(pos + 2) == 91 then
+        done = wiki_link(src, pos, true)
+      else
+        done = src:sub(pos + 1, pos + 1) == "[" and link(pos, pos + 1) or nil
+      end
+    elseif c == "#" and opts.obsidian then
+      local e = tag_end(src, pos)
+      if e then
+        push(pos, pos, "")
+        push(pos + 1, e, "\194\160" .. src:sub(pos + 1, e) .. "\194\160", "DocviewTag")
+        done = e
+      end
     elseif c ~= "" then -- * _ ~
       local code = src:byte(pos)
       local n = 1
@@ -1077,9 +1165,135 @@ local function prefixed(rows, first, rest)
   return rows
 end
 
+-- Obsidian-style reading view ------------------------------------------------------------
+
+local callout_groups = {
+  note = "Note", abstract = "Note", summary = "Note", tldr = "Note",
+  info = "Note", todo = "Note", tip = "Tip", hint = "Tip", important = "Important",
+  success = "Tip", check = "Tip", done = "Tip", question = "Warning", help = "Warning",
+  faq = "Warning", warning = "Warning", caution = "Warning", attention = "Warning",
+  failure = "Caution", fail = "Caution", missing = "Caution", danger = "Caution",
+  error = "Caution", bug = "Caution", example = "Tip", quote = "Note", cite = "Note",
+}
+
+local callout_icons = {
+  unicode = { Note = "✎", Tip = "✦", Important = "❗", Warning = "⚠", Caution = "✗" },
+  nerd = {
+    Note = "\239\128\185", Tip = "\239\131\171", Important = "\239\129\170",
+    Warning = "\239\129\177", Caution = "\239\128\141",
+  },
+}
+
+local function obsidian_enabled()
+  local dv = package.loaded["docview"]
+  local md = dv and dv.config and dv.config.markdown
+  return not md or md.obsidian ~= false
+end
+
+local function callout_icon(group)
+  local dv = package.loaded["docview"]
+  local kind = dv and dv.config and dv.config.markdown and dv.config.markdown.icons or "unicode"
+  return (callout_icons[kind] or callout_icons.unicode)[group] or "●"
+end
+
+local function title_of(kind)
+  return kind:sub(1, 1):upper() .. kind:sub(2):lower()
+end
+
+local function front_matter_end(lines)
+  if lines[1] ~= "---" then
+    return
+  end
+  for i = 2, #lines do
+    if lines[i] == "---" or lines[i] == "..." then
+      return i
+    end
+  end
+end
+
+local function split_list(value)
+  local items = {}
+  for item in value:gmatch("[^,]+") do
+    items[#items + 1] = vim.trim(item)
+  end
+  return items
+end
+
+local function properties(lines, last)
+  local props, i = {}, 2
+  while i < last do
+    local line = lines[i]
+    local key, value = line:match("^([%w_%.%- ]-):%s*(.-)%s*$")
+    if key and key ~= "" then
+      local items = {}
+      if value:match("^%[.*%]$") then
+        items = split_list(value:sub(2, -2))
+      elseif value ~= "" then
+        items[1] = value
+      else
+        local j = i + 1
+        while j < last do
+          local item = lines[j]:match("^%s+%-%s+(.-)%s*$")
+          if not item then
+            break
+          end
+          items[#items + 1] = item
+          j = j + 1
+        end
+        i = j - 1
+      end
+      props[#props + 1] = { key = key, items = items }
+    end
+    i = i + 1
+  end
+  return props
+end
+
+local function property_rows(lines, last, src, max)
+  local props = properties(lines, last)
+  local key_width = 0
+  for _, prop in ipairs(props) do
+    key_width = math.max(key_width, width(prop.key))
+  end
+  local rows = { { { "Properties", hl = { "DocviewProperty", "DocviewHeadingBold" } }, src = src } }
+  for _, prop in ipairs(props) do
+    local row = { src = src }
+    row[#row + 1] = { prop.key .. (" "):rep(key_width - width(prop.key) + 2), hl = { "DocviewPropertyKey" } }
+    local pill = prop.key:lower() == "tags" or prop.key:lower() == "tag"
+    for k, item in ipairs(prop.items) do
+      if pill then
+        row[#row + 1] = { "\194\160" .. item:gsub("^#", "") .. "\194\160", hl = { "DocviewTag" } }
+      else
+        if k > 1 then
+          row[#row + 1] = { "  " }
+        end
+        row[#row + 1] = { item, hl = { "DocviewPropertyValue" } }
+      end
+    end
+    rows[#rows + 1] = row
+  end
+  rows[#rows + 1] = { src = src }
+  return rows
+end
+
+local function callout_of(line)
+  local kind, fold, rest = line:match("^%s*>%s*%[!([%w_-]+)%]([+-]?)%s*(.*)$")
+  if not kind then
+    return
+  end
+  kind = kind:lower()
+  return kind, fold, rest
+end
+
 local function heading(text, level, max, src, opts)
   local hl = ("@markup.heading.%d.markdown"):format(level)
-  local rows = wrap(segments(text, opts, hl), math.min(max, opts.prose), src)
+  local segs = segments(text, opts, hl)
+  if opts.obsidian then
+    for _, seg in ipairs(segs) do
+      seg.hl[#seg.hl + 1] = "DocviewHeadingBold"
+    end
+  end
+  local rows = wrap(segs, math.min(max, opts.prose), src)
   if level <= 2 then
     local w = 0
     for _, row in ipairs(rows) do
@@ -1267,6 +1481,15 @@ function blocks(lines, base, max, opts, depth)
     local line = lines[i]
     local src = base + i
     local first = first_byte(line)
+    local obsidian = opts.obsidian
+    if obsidian and i == 1 and line == "---" then
+      local last = front_matter_end(lines)
+      if last then
+        put(property_rows(lines, last, src, max))
+        i = last + 1
+        goto continue
+      end
+    end
     local fence = fence_of(line)
     local hashes, title
     if first == 35 then
@@ -1299,6 +1522,9 @@ function blocks(lines, base, max, opts, depth)
       put({ { { line, hl = { "@markup.raw.block.markdown" } }, src = src } })
       i = i + 1
     elseif hashes and #hashes <= 6 then
+      if opts.obsidian and #out > 0 and #out[#out] > 0 then
+        out[#out + 1] = { src = src }
+      end
       put(heading(title:gsub("%s+#+$", ""), #hashes, max, src, opts))
       i = i + 1
     elseif is_rule(line) then
@@ -1310,6 +1536,30 @@ function blocks(lines, base, max, opts, depth)
     elseif pipe_end then
       put(pipe_rows(vim.list_slice(lines, i, pipe_end), header, src - 1, max, opts))
       i = pipe_end + 1
+    elseif first == 62 and obsidian and callout_of(line) then
+      local kind, _, rest = callout_of(line)
+      local group = callout_groups[kind]
+      if not group then
+        group, kind = "Note", "note"
+      end
+      local title = rest ~= "" and rest or (callout_groups[kind] and title_of(kind) or "Note")
+      local fg, bg = "DocviewCallout" .. group, "DocviewCallout" .. group .. "Bg"
+      local body = {}
+      i = i + 1
+      while lines[i] and lines[i]:match("^%s*>") do
+        body[#body + 1] = (lines[i]:gsub("^%s*>%s?", ""))
+        i = i + 1
+      end
+      local rows = {
+        { { callout_icon(group) .. " ", hl = { fg, "DocviewHeadingBold" } },
+          { title, hl = { fg, "DocviewHeadingBold" } }, src = src, line_hl = bg },
+        { src = src, line_hl = bg },
+      }
+      for _, row in ipairs(blocks(body, src, max, opts, depth)) do
+        row.line_hl = bg
+        rows[#rows + 1] = row
+      end
+      put(rows)
     elseif first == 62 and line:match("^ ? ? ?>") then
       local sub = {}
       while lines[i] and lines[i]:match("^ ? ? ?>") do
@@ -1371,11 +1621,15 @@ function blocks(lines, base, max, opts, depth)
       end
       local text = #para == 1 and para[1] or table.concat(para, "\n")
       if level then
+        if opts.obsidian and #out > 0 and #out[#out] > 0 then
+          out[#out + 1] = { src = src }
+        end
         put(heading(text:gsub("\n", " "), level, max, src, opts))
       else
         put(wrap(segments(text, opts), math.min(max, opts.prose), src))
       end
     end
+    ::continue::
   end
   while #out > 0 and #out[#out] == 0 do
     out[#out] = nil
@@ -1445,7 +1699,12 @@ end
 --- from 0; and for each line the one it comes from, and whether it starts a heading.
 function M.render(lines, opts)
   local max = math.max(20, opts.width)
-  local rows = blocks(lines, 0, max, { prose = math.min(max, 100), reflow = opts.reflow, __pool = { n = 0 } })
+  local obsidian = opts.obsidian
+  if obsidian == nil then
+    obsidian = obsidian_enabled()
+  end
+  local rows = blocks(lines, 0, max,
+    { prose = math.min(max, 100), reflow = opts.reflow, obsidian = obsidian, __pool = { n = 0 } })
   local out, marks, src, headings, lens = {}, {}, {}, {}, {}
   local mn = 0
   for r, row in ipairs(rows) do
@@ -1497,11 +1756,17 @@ function M.render(lines, opts)
     end
     out[r] = text
     lens[r] = #text
+    if row.line_hl then
+      mn = mn + 1
+      marks[mn] = { r - 1, line = row.line_hl }
+    end
     src[r], headings[r] = row.src or 1, row.heading or false
   end
   -- Trailing spaces are gone, so highlights can't reach into them.
   for _, mark in ipairs(marks) do
-    mark[3] = math.min(mark[3], lens[mark[1] + 1])
+    if not mark.line then
+      mark[3] = math.min(mark[3], lens[mark[1] + 1])
+    end
   end
   return out, marks, src, headings
 end

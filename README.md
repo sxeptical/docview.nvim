@@ -92,6 +92,25 @@ Neovim 0.10 can't hide whole lines, so there long tables and code fences stay as
 The colours come from your theme; set `DocviewBorder`, `DocviewCodeLabel`, `DocviewPrompt`,
 `DocviewInlineCode` or `DocviewCode` (code blocks in Neovim 0.10) to change them.
 
+## Obsidian reading view
+
+Markdown is laid out like Obsidian's reading view: YAML front matter becomes a
+**Properties** panel (keys in a dim column, `tags` as pills), callouts (`> [!tip]`)
+get an icon, colour and tinted background for all Obsidian types and aliases,
+`[[wiki links]]` and embeds show their display text, inline `#tags` become pills,
+and H1/H2 headings get a bold face and space above them. GitHub's
+`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION` keep their colours. Set
+`markdown.obsidian = false` for the previous plain rendering, and
+`markdown.icons = "nerd"` for Nerd Font callout icons. Edit mode still shows the
+Markdown itself (with its markup concealed except on the cursor line).
+
+New highlight groups (all `default = true`, linked to existing ones unless a
+theme defines them): `DocviewProperty`, `DocviewPropertyKey`,
+`DocviewPropertyValue`, `DocviewTag`, `DocviewWikiLink`, `DocviewHeadingBold`,
+`DocviewCalloutNote`, `DocviewCalloutTip`, `DocviewCalloutImportant`,
+`DocviewCalloutWarning`, `DocviewCalloutCaution`, and their `…Bg` background
+groups.
+
 ## Version history
 
 Every save keeps the version it replaces, in a history per document
@@ -256,6 +275,10 @@ require("docview").setup({
   -- pandoc_args = { "--to=gfm", … }, -- pandoc's options for the text view
   style_markdown = true, -- lay out the text view like the document, hide markup while editing
   markdown_files = true, -- the same look in .md files
+  markdown = {
+    obsidian = true, -- Obsidian reading view: properties, callouts, wiki links, tags
+    icons = "unicode", -- callout icons: "unicode" or "nerd"
+  },
   timeout = 60000, -- ms before a converter (also LibreOffice and Ghostscript for pages) is given up on
   keymaps = { -- false disables one
     edit = "i",

@@ -425,3 +425,44 @@ test("styling draws exactly what 7987b33 drew", function()
     end
   end
 end)
+
+test("Obsidian reading view: bulbs, tags, callout backgrounds and wiki links", function()
+  local note = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures/obsidian_note.lua")
+  local buf = buffer(note.note)
+  style.show(buf, note.note, true)
+  eq("Properties", text(buf)[1])
+  local line_hl, tags, wiki, headings = {}, 0, 0, 0
+  for _, mark in ipairs(marks(buf)) do
+    local d = mark[4]
+    if d.line_hl_group then
+      line_hl[mark[2] + 1] = d.line_hl_group
+    end
+    tags = tags + (d.hl_group == "DocviewTag" and 1 or 0)
+    wiki = wiki + (d.hl_group == "DocviewWikiLink" and 1 or 0)
+    headings = headings + (d.hl_group == "DocviewHeadingBold" and 1 or 0)
+  end
+  eq("DocviewCalloutTipBg", line_hl[9])
+  eq("DocviewCalloutNoteBg", line_hl[15])
+  truthy(tags > 0 and wiki > 0 and headings > 0)
+  for _, name in ipairs({ "DocviewProperty", "DocviewPropertyKey", "DocviewPropertyValue", "DocviewTag",
+    "DocviewWikiLink", "DocviewHeadingBold", "DocviewCalloutTip", "DocviewCalloutTipBg", "DocviewCalloutNote" }) do
+    truthy(next(vim.api.nvim_get_hl(0, { name = name, link = false })), name)
+  end
+end)
+
+test("editing: new callout types and wiki links keep their conceal", function()
+  local buf = buffer({ "> [!bug]", "> [[Note|Alias]]" })
+  style.edit(buf)
+  local callout, alias = false, false
+  for _, mark in ipairs(marks(buf)) do
+    local d = mark[4]
+    if d.conceal == "B" then
+      callout = true
+    end
+    if d.hl_group == "DocviewWikiLink" then
+      alias = true
+    end
+  end
+  truthy(callout, "bug callout marker")
+  truthy(alias, "wiki link colour")
+end)

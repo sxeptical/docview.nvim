@@ -185,9 +185,21 @@ shows its source.
 and setups with render-markdown.nvim or markview.nvim are left alone. Neovim
 0.10 can't hide whole lines: long tables and code fences stay as they are.
 
+In the rendered text view Markdown also looks like Obsidian's reading view:
+YAML front matter becomes a Properties panel (keys dim, `tags` as pills),
+callouts (`> [!tip]`) get an icon, colour and tinted background for all
+Obsidian types and aliases, `[[wiki links]]` and embeds show their display
+text, inline `#tags` become pills, and H1/H2 headings are bold with space
+above. GitHub's NOTE/TIP/IMPORTANT/WARNING/CAUTION keep their colours.
+`markdown.obsidian = false` restores the plain rendering and
+`markdown.icons = "nerd"` uses Nerd Font callout icons. Editing still shows
+the Markdown, concealing its markup except on the cursor's line.
+
 Highlight groups: DocviewBorder, DocviewCodeLabel, DocviewPrompt,
-DocviewInlineCode and DocviewCode (code blocks in Neovim 0.10), taken from the
-theme's colours unless it defines them.
+DocviewInlineCode, DocviewCode (code blocks in Neovim 0.10), DocviewProperty,
+DocviewPropertyKey, DocviewPropertyValue, DocviewTag, DocviewWikiLink,
+DocviewHeadingBold, DocviewCalloutNote/Tip/Important/Warning/Caution and their
+Bg groups, taken from the theme's colours unless it defines them.
 
 ==============================================================================
 8. COMMANDS                                                 *docview-commands*
@@ -290,6 +302,10 @@ defaults: >lua
       style_markdown = true, -- lay out the text view like the document, hide
                              -- markup while editing
       markdown_files = true, -- the same look in .md files
+      markdown = {
+        obsidian = true, -- Obsidian reading view (properties, callouts, ...)
+        icons = "unicode", -- callout icons: "unicode" or "nerd"
+      },
       timeout = 60000,   -- milliseconds before a converter is given up on
       keymaps = { -- false disables one
         edit = "i",

@@ -343,3 +343,105 @@ xxxxxxxxxx.
   eq(wide, rendered({ width = 60, reflow = true }) .. "\n")
   eq(narrow, rendered({ width = 30, reflow = false }) .. "\n")
 end)
+
+-- Obsidian reading view ----------------------------------------------------------------
+
+local obsidian_note = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures/obsidian_note.lua")
+
+local function rendered_groups(marks)
+  local groups = {}
+  for _, mark in ipairs(marks) do
+    local row = mark[1] + 1
+    local group = mark.line or mark.hl
+    if group then
+      groups[row] = groups[row] or {}
+      groups[row][#groups[row] + 1] = group
+    end
+  end
+  for row, list in pairs(groups) do
+    table.sort(list)
+    local unique = {}
+    for _, group in ipairs(list) do
+      if unique[#unique] ~= group then
+        unique[#unique + 1] = group
+      end
+    end
+    groups[row] = unique
+  end
+  return groups
+end
+
+test("Obsidian reading view of a note", function()
+  local out, marks = markdown.render(obsidian_note.note, { width = 60, reflow = true })
+  eq(obsidian_note.rendered, out)
+  local groups = rendered_groups(marks)
+  for row, expected in pairs(obsidian_note.groups) do
+    eq(expected, groups[row], "highlight groups on line " .. row)
+  end
+end)
+
+test("front matter is only a Properties panel at the top with a closing line", function()
+  local out = render("---\ntitle: x\n  - not a list\n")
+  truthy(table.concat(out, "\n"):find("Properties") == nil, "unterminated front matter")
+  out = render("intro\n---\ntitle: x\n---\n")
+  truthy(table.concat(out, "\n"):find("Properties") == nil, "front matter below line 1")
+  out = render("---\n---\nbody")
+  eq("Properties", out[1])
+  eq("body", out[3])
+end)
+
+test("callout types, aliases, folding, custom titles and unknown types", function()
+  local function first(lines)
+    return (markdown.render(lines, { width = 60, reflow = true }))[1]
+  end
+  eq("✎ Note", first({ "> [!note]" }))
+  eq("✎ Abstract", first({ "> [!abstract]" }))
+  eq("✎ Summary", first({ "> [!summary]" }))
+  eq("✎ Tldr", first({ "> [!TLDR]" }))
+  eq("✦ Hint", first({ "> [!hint]-" }))
+  eq("✦ Check", first({ "> [!check]+" }))
+  eq("⚠ Faq", first({ "> [!faq]" }))
+  eq("✗ Missing", first({ "> [!missing]" }))
+  eq("✗ Bug", first({ "> [!bug]" }))
+  eq("✦ Example", first({ "> [!example]" }))
+  eq("✎ Cite", first({ "> [!cite]" }))
+  eq("✦ Mine", first({ "> [!tip] Mine" }))
+  eq("✎ Note", first({ "> [!nonsense]" }))
+end)
+
+test("a callout inside a list keeps its bullet", function()
+  local out = render("- > [!tip]\n  > body")
+  truthy(table.concat(out, "\n"):find("✦ Tip", 1, true), table.concat(out, "\n"))
+  truthy(table.concat(out, "\n"):find("body", 1, true))
+end)
+
+test("wiki links and embeds show their display text, also in tables", function()
+  eq("Alias and Note > Heading and img.png", shown("[[Note|Alias]] and [[Note#Heading]] and ![[img.png]]", { obsidian = true }))
+  local out = render("| A | B |\n|---|---|\n| [[X|shown]] | ![[y.png]] |")
+  truthy(table.concat(out, "\n"):find("shown", 1, true))
+  truthy(table.concat(out, "\n"):find("y.png", 1, true))
+  -- Edit mode hides the brackets exactly as it hides other markup.
+  local toks = markdown.inline("[[Note|Alias]]", { edit = true, wiki = true })
+  local texts = vim.tbl_map(function(tok) return tok.text end, toks)
+  eq({ "", "Alias", "" }, texts)
+  eq("DocviewWikiLink", toks[2].hl[1])
+end)
+
+test("inline tags follow Obsidian rules", function()
+  eq("\194\160tag\194\160", shown("#tag", { obsidian = true }))
+  eq("#123", shown("#123", { obsidian = true }))
+  eq("C#", shown("C#", { obsidian = true }))
+  eq("#code", shown("`#code`", { obsidian = true }))
+  eq("https://e.co/#frag", shown("<https://e.co/#frag>", { obsidian = true }))
+  eq("#x", shown("[#x](u)", { obsidian = true }))
+  eq("\194\160a/b-c\194\160", shown("#a/b-c", { obsidian = true }))
+end)
+
+test("Nerd Font callout icons are configurable", function()
+  local docview = require("docview")
+  local before = docview.config.markdown.icons
+  docview.config.markdown.icons = "nerd"
+  local out = markdown.render({ "> [!tip]" }, { width = 60, reflow = true })
+  docview.config.markdown.icons = before
+  eq("\239\131\171 Tip", out[1])
+end)

@@ -17,6 +17,12 @@ M.config = {
   },
   style_markdown = true,
   markdown_files = true,
+  markdown = {
+    -- Obsidian-style reading view: properties, callouts, wiki links, tags, stronger headings.
+    obsidian = true,
+    -- Callout icons: "unicode" (no font needed) or "nerd".
+    icons = "unicode",
+  },
   timeout = 60000,
   view = "pages",
   pages = {

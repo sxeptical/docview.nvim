@@ -41,6 +41,51 @@ local function set_colors()
   define("DocviewInlineCode", mixed and { bg = mix(0.1) } or {}, "CursorLine")
   define("DocviewCodeLabel", mixed and { fg = mix(0.5) } or {}, "Comment")
   vim.api.nvim_set_hl(0, "DocviewPrompt", { link = "String", default = true })
+
+  local function blend(fg, bg, amount)
+    local out = 0
+    for _, unit in ipairs({ 65536, 256, 1 }) do
+      local a, b = math.floor(fg / unit) % 256, math.floor(bg / unit) % 256
+      out = out + math.floor(b + (a - b) * amount + 0.5) * unit
+    end
+    return out
+  end
+  local function fg_of(link)
+    local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = link, link = false })
+    return ok and hl and hl.fg or nil
+  end
+  local function link(name, group)
+    vim.api.nvim_set_hl(0, name, { link = group, default = true })
+  end
+  link("DocviewProperty", "Title")
+  link("DocviewPropertyKey", "Comment")
+  link("DocviewPropertyValue", "String")
+  link("DocviewWikiLink", "Underlined")
+  vim.api.nvim_set_hl(0, "DocviewHeadingBold", { bold = true, default = true })
+  local wiki = fg_of("@markup.link")
+  if wiki then
+    vim.api.nvim_set_hl(0, "DocviewWikiLink", { fg = wiki, underline = true, default = true })
+  end
+  local tag = fg_of("Special")
+  if tag and normal.bg then
+    vim.api.nvim_set_hl(0, "DocviewTag", { fg = tag, bg = blend(tag, normal.bg, 0.16), default = true })
+  else
+    link("DocviewTag", "Special")
+  end
+  local callouts = {
+    Note = "DiagnosticInfo", Tip = "DiagnosticOk", Important = "DiagnosticHint",
+    Warning = "DiagnosticWarn", Caution = "DiagnosticError",
+  }
+  for name, group in pairs(callouts) do
+    link("DocviewCallout" .. name, group)
+    local fg = fg_of(group)
+    if fg and normal.bg then
+      vim.api.nvim_set_hl(0, "DocviewCallout" .. name .. "Bg",
+        { bg = blend(fg, normal.bg, 0.12), default = true })
+    else
+      link("DocviewCallout" .. name .. "Bg", "CursorLine")
+    end
+  end
 end
 set_colors()
 vim.api.nvim_create_autocmd("ColorScheme", {
@@ -126,7 +171,13 @@ local function fill_buffer(buf, lines, width, reflow)
     any = true
   end
   for _, mark in ipairs(marks) do
-    if mark[3] > mark[2] then
+    if mark.line then
+      if row then
+        emit()
+        row = nil
+      end
+      set_extmark(buf, M.ns, mark[1], 0, { line_hl_group = mark.line })
+    elseif mark[3] > mark[2] then
       if row == mark[1] and col == mark[2] and last == mark[3]
         and (not hl or not mark.hl or hl == mark.hl)
         and (not url or not mark.url or url == mark.url) then
@@ -304,7 +355,7 @@ local function tokens(text, treesitter)
     if cached > 5000 then
       token_cache, cached = {}, 0
     end
-    local toks, any = markdown.inline(text, { edit = true, treesitter = treesitter, html = true }), false
+    local toks, any = markdown.inline(text, { edit = true, treesitter = treesitter, html = true, wiki = true }), false
     for _, tok in ipairs(toks) do
       any = any or tok.text ~= text:sub(tok.s, tok.e)
     end
@@ -365,11 +416,13 @@ end
 
 -- The colours of GitHub's callouts: > [!NOTE]
 local callouts = {
-  NOTE = "DiagnosticInfo",
-  TIP = "DiagnosticOk",
-  IMPORTANT = "DiagnosticHint",
-  WARNING = "DiagnosticWarn",
-  CAUTION = "DiagnosticError",
+  NOTE = "DiagnosticInfo", ABSTRACT = "DiagnosticInfo", SUMMARY = "DiagnosticInfo", TLDR = "DiagnosticInfo",
+  INFO = "DiagnosticInfo", TODO = "DiagnosticInfo", TIP = "DiagnosticOk", HINT = "DiagnosticOk",
+  IMPORTANT = "DiagnosticHint", SUCCESS = "DiagnosticOk", CHECK = "DiagnosticOk", DONE = "DiagnosticOk",
+  QUESTION = "DiagnosticWarn", HELP = "DiagnosticWarn", FAQ = "DiagnosticWarn", WARNING = "DiagnosticWarn",
+  CAUTION = "DiagnosticWarn", ATTENTION = "DiagnosticWarn", FAILURE = "DiagnosticError", FAIL = "DiagnosticError",
+  MISSING = "DiagnosticError", DANGER = "DiagnosticError", ERROR = "DiagnosticError", BUG = "DiagnosticError",
+  EXAMPLE = "DiagnosticOk", QUOTE = "DiagnosticInfo", CITE = "DiagnosticInfo",
 }
 
 -- Languages of code blocks that say nothing about them.
@@ -460,6 +513,11 @@ function M.decorate(buf)
       end
       if tok.hl[2] == "DocviewInlineCode" or (tok.hl[1] == "DocviewInlineCode" and tok.text ~= "") then
         mark(lnum, s - 1, { end_col = e, hl_group = "DocviewInlineCode", priority = 110 })
+      end
+      for _, group in ipairs(tok.hl) do
+        if group == "DocviewWikiLink" then
+          mark(lnum, s - 1, { end_col = e, hl_group = group, priority = 110 })
+        end
       end
     end
   end
@@ -834,7 +892,7 @@ function M.decorate(buf)
         local hashes = (lead <= 3 and first == 35) and line:match("^ ? ? ?#+%s+") or nil
         local quote = line:find(">", 1, true) and line:match("^[ >]*>") or ""
         local kind = quote ~= "" and line:match("^%s*%[!(%a+)%]%s*$", #quote + 1)
-        callout = quote ~= "" and (callouts[kind and kind:upper()] or callout) or nil
+        callout = quote ~= "" and (kind and (callouts[kind:upper()] or "DiagnosticInfo") or callout) or nil
         for pos in quote:gmatch("()>") do
           conceal(lnum, pos, pos, "▌", callout or BORDER)
         end

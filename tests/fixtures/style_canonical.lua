@@ -73,6 +73,17 @@ end
 -- highlights and signs. Concealing a byte with itself is not a conceal (it is how the old
 -- code coloured text without changing it).
 function M.capture(style, mode, lines)
+  -- The legacy golden is for the plain Markdown rendering of 7987b33, without the
+  -- Obsidian reading-view additions (headings spacing etc.).
+  local docview = require("docview")
+  local markdown = docview.config.markdown
+  local previous
+  if markdown then
+    previous = markdown.obsidian
+    markdown.obsidian = false
+  else
+    docview.config.markdown = { obsidian = false }
+  end
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(buf)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -167,6 +178,11 @@ function M.capture(style, mode, lines)
   style.stop(buf)
   vim.o.columns, vim.o.lines = columns, rows
   pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  if markdown then
+    markdown.obsidian = previous
+  else
+    docview.config.markdown = nil
+  end
   return {
     lines = shown,
     cells = sorted(flat),
