@@ -23,6 +23,7 @@ local atoms = {
   "> [!note]", "---", "!", ":", " ", "  ", "\n", "0", "1", "12", "a", "b", "word", "é", "日",
   "😀", "\204\129", "#tag", "#123", "#2024x", "[[A]]", "[[A|B]]", "![[x]]", "[a](b)", "**a#b**",
   "| a | b |", "|---|---|", "+---+---+", "```", "~~~", "\t", "\\#", "&amp;", "<a href=\"#x\">",
+  "\r", "\239\187\191---",
 }
 local function doc()
   local lines, n = {}, 1 + rnd(8)
@@ -33,18 +34,21 @@ local function doc()
     end
     lines[i] = table.concat(parts)
   end
+  if rnd(10) == 0 then
+    lines[1] = "\239\187\191" .. lines[1]
+  end
+  for i = 1, #lines do
+    if rnd(6) == 0 then
+      lines[i] = lines[i] .. "\r"
+    end
+  end
   return lines
 end
 local hashes = {}
 for i = 1, docs do
   local width = ({ 20, 40, 60 })[rnd(3) + 1]
-  local out, marks = markdown.render(doc(), { width = width, reflow = rnd(2) == 0, obsidian = false })
-  local mk = {}
-  for _, m in ipairs(marks) do
-    mk[#mk + 1] = table.concat({ m[1], m[2] or -1, m[3] or -1, m.hl or "", m.line or "", m.url or "", m.priority or 0 }, ":")
-  end
-  table.sort(mk)
-  local h = vim.fn.sha256(table.concat(out, "\n") .. "\0" .. table.concat(mk, "\n"))
+  local out, marks, src, headings = markdown.render(doc(), { width = width, reflow = rnd(2) == 0, obsidian = false })
+  local h = vim.fn.sha256(table.concat(out, "\n") .. vim.inspect({ marks, src, headings }))
   hashes[#hashes + 1] = h
   if vim.env.FUZZ_PER_DOC then
     print("render " .. i .. " " .. h)

@@ -661,3 +661,14 @@ test("a fenced code block inside a callout is not ended by its text", function()
   truthy(all:find("[!tip] is a callout", 1, true), all)
   truthy(all:find("done", 1, true), all)
 end)
+
+test("obsidian=false keeps CRLF and BOM exactly as 64b68bc did", function()
+  local function r(lines)
+    return markdown.render(lines, { width = 60, reflow = true, obsidian = false })
+  end
+  eq({ "H", "━", "text" }, r({ "# H\r", "text\r" }))
+  eq({ "\239\187\191# H text" }, r({ "\239\187\191# H", "text" }))
+  eq({ "────────────────────────────────────────────────────────────", "title: x", "─────────", "body" },
+    r({ "---\r", "title: x\r", "---\r", "body\r" }))
+  eq({ "\239\187\191--- title: x", "──────────────────" }, r({ "\239\187\191---", "title: x", "---" }))
+end)

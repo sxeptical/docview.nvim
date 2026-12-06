@@ -1962,23 +1962,25 @@ end
 --- it comes from, and whether it starts a heading.
 function M.render(lines, opts)
   local max = math.max(20, opts.width)
-  local clean
-  for i, line in ipairs(lines) do
-    local fixed = line:gsub("\r$", "")
-    if i == 1 then
-      fixed = fixed:gsub("^\239\187\191", "")
-    end
-    if fixed ~= line then
-      clean = clean or vim.list_extend({}, lines)
-      clean[i] = fixed
-    end
-  end
-  if clean then
-    lines = clean
-  end
   local obsidian = opts.obsidian
   if obsidian == nil then
     obsidian = obsidian_enabled()
+  end
+  if obsidian then
+    local clean
+    for i, line in ipairs(lines) do
+      local fixed = line:gsub("\r$", "")
+      if i == 1 then
+        fixed = fixed:gsub("^\239\187\191", "")
+      end
+      if fixed ~= line then
+        clean = clean or vim.list_extend({}, lines)
+        clean[i] = fixed
+      end
+    end
+    if clean then
+      lines = clean
+    end
   end
   local rows = blocks(lines, 0, max,
     { prose = math.min(max, 100), reflow = opts.reflow, obsidian = obsidian, __pool = { n = 0 } }, 0, true)
