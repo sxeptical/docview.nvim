@@ -554,3 +554,28 @@ test("editing: a single [ is not concealed as a wiki link", function()
     truthy(not (c[3] == "" and c[2] - c[1] == 2), vim.inspect(c))
   end
 end)
+
+test("editing: callout names may contain digits and hyphens only in the Obsidian view", function()
+  local buf = buffer({ "> [!my-type]", "> [!tldr2]" })
+  style.edit(buf)
+  local seen = {}
+  for _, mark in ipairs(marks(buf)) do
+    local c = mark[4].conceal
+    if c then
+      seen[c] = true
+    end
+  end
+  truthy(seen["M"], "my-type callout")
+  truthy(seen["T"], "tldr2 callout")
+  style.stop(buf)
+
+  local docview = require("docview")
+  docview.config.markdown.obsidian = false
+  buf = buffer({ "> [!my-type]", "> [!tldr2]", "> [!bug]" })
+  style.edit(buf)
+  for _, mark in ipairs(marks(buf)) do
+    local c = mark[4].conceal
+    truthy(c ~= "M" and c ~= "T" and c ~= "B", "no new callout names with obsidian = false")
+  end
+  docview.config.markdown.obsidian = true
+end)

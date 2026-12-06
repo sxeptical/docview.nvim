@@ -907,7 +907,7 @@ function M.decorate(buf)
         local modern = obsidian()
         local kind, fold
         if modern then
-          kind, fold = quote ~= "" and line:match("^%s*%[!(%a+)%]([%+%-]?).*$", #quote + 1)
+          kind, fold = quote ~= "" and line:match("^%s*%[!([%w_-]+)%]([%+%-]?).*$", #quote + 1)
         else
           kind = quote ~= "" and line:match("^%s*%[!(%a+)%]%s*$", #quote + 1)
         end
