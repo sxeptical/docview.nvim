@@ -1623,7 +1623,7 @@ function blocks(lines, base, max, opts, depth)
       local fg, bg = "DocviewCallout" .. group, "DocviewCallout" .. group .. "Bg"
       local body = {}
       i = i + 1
-      while lines[i] and lines[i]:match("^%s*>") do
+      while lines[i] and lines[i]:match("^%s*>") and not callout_of(lines[i]) do
         body[#body + 1] = (lines[i]:gsub("^%s*>%s?", ""))
         i = i + 1
       end

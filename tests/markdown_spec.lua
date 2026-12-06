@@ -574,3 +574,11 @@ test("property values use the normal wrapping for CJK, emoji and long words", fu
     end
   end
 end)
+
+test("a callout directly after another is not swallowed", function()
+  local out = markdown.render({ "> [!note] First", "> body one", "> [!tip] Second", "> body two" }, { width = 60, reflow = true })
+  local all = table.concat(out, "\n")
+  truthy(all:find("First", 1, true) and all:find("Second", 1, true), all)
+  truthy(not all:find("[!tip]", 1, true), all)
+  truthy(all:find("body one", 1, true) and all:find("body two", 1, true), all)
+end)
