@@ -173,7 +173,9 @@ local function tag_boundary(b)
     or b == 95 or b == 45 or b == 47 or b >= 128)
 end
 
--- The next byte after a character that may be in a tag, and whether it is a letter.
+-- The next byte after a character that may be in a tag, and whether it is not an ASCII
+-- digit (which is what makes a run a tag). Unicode is allowed except spaces and punctuation
+-- that terminate a tag.
 local function tag_char(s, i)
   local b = s:byte(i)
   if not b then
@@ -182,7 +184,7 @@ local function tag_char(s, i)
   if b < 128 then
     if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
       or b == 95 or b == 45 or b == 47 then
-      return i + 1, (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+      return i + 1, not (b >= 48 and b <= 57)
     end
     return
   end
@@ -194,10 +196,21 @@ local function tag_char(s, i)
   for k = 1, len - 1 do
     cp = cp * 64 + (s:byte(i + k) % 64)
   end
-  if cp >= 0x1F000 or (cp >= 0x2000 and cp < 0x2C00) then
+  if cp == 0xA0 or cp == 0x3000 or (cp >= 0x2000 and cp < 0x2070) then
     return
   end
-  return i + len, cp >= 0xC0
+  return i + len, true
+end
+
+local function tag_first(s, i)
+  local b = s:byte(i)
+  if not b then
+    return false
+  end
+  if b < 128 then
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+  end
+  return true
 end
 
 --- End of an Obsidian #tag at `pos`, or nil when this # is not one.
@@ -206,16 +219,19 @@ local function tag_end(src, pos)
   if tag_boundary(before) or before == 123 then
     return
   end
-  local i, letter = pos + 1, false
+  if not tag_first(src, pos + 1) then
+    return
+  end
+  local i, meaningful = pos + 1, false
   while true do
-    local nxt, is_letter = tag_char(src, i)
+    local nxt, not_digit = tag_char(src, i)
     if not nxt then
       break
     end
-    letter = letter or is_letter
+    meaningful = meaningful or not_digit
     i = nxt
   end
-  if i == pos + 1 or not letter then
+  if not meaningful then
     return
   end
   local j = pos - 1
