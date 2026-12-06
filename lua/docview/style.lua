@@ -108,7 +108,9 @@ local has_marks = {}
 -- Puts the Markdown `lines`, laid out `width` columns wide, in `buf`.
 local function fill_buffer(buf, lines, width, reflow)
   local out, marks, src, headings = markdown.render(lines, { width = width, reflow = reflow })
-  vim.bo[buf].modifiable = true
+  if not vim.bo[buf].modifiable then
+    vim.bo[buf].modifiable = true
+  end
   if has_marks[buf] then
     vim.api.nvim_buf_clear_namespace(buf, M.ns, 0, -1)
   end

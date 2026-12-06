@@ -9,19 +9,24 @@ local M = {}
 local BORDER = "DocviewBorder"
 
 -- Bytes at which M.inline has something to do; a string without them is plain text. The
--- mask is much faster to test in a byte loop than a Lua pattern is to search with.
+-- table is much faster to test in a byte loop than a Lua pattern is to search with.
 local SPECIAL = {}
-for i = 1, 256 do
-  SPECIAL[i] = "\0"
-end
 for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36 }) do
-  SPECIAL[b + 1] = "\1"
+  SPECIAL[b] = true
 end
-SPECIAL = table.concat(SPECIAL)
+
+local function space_byte(b)
+  return b == 32 or (b >= 9 and b <= 13)
+end
+
+local function punct_byte(b)
+  return (b >= 33 and b <= 47) or (b >= 58 and b <= 64) or (b >= 91 and b <= 96) or (b >= 123 and b <= 126)
+end
 
 local function has_inline(s)
+  local byte = string.byte
   for i = 1, #s do
-    if string.byte(SPECIAL, s:byte(i) + 1) == 1 then
+    if SPECIAL[byte(s, i)] then
       return true
     end
   end
@@ -246,11 +251,12 @@ function M.inline(src, opts)
   end
 
   local pos, nsrc = 1, #src
+  local byte = string.byte
   while pos <= nsrc do
     -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
     local at = pos
     while at <= nsrc do
-      if string.byte(SPECIAL, src:byte(at) + 1) == 1 then
+      if SPECIAL[byte(src, at)] then
         break
       end
       at = at + 1
@@ -353,25 +359,28 @@ function M.inline(src, opts)
     elseif c == "!" then
       done = src:sub(pos + 1, pos + 1) == "[" and link(pos, pos + 1) or nil
     elseif c ~= "" then -- * _ ~
-      local run = src:match("^%" .. c .. "+", pos)
-      local before = pos > 1 and src:sub(pos - 1, pos - 1) or " "
-      local after = src:sub(pos + #run, pos + #run)
-      after = after == "" and " " or after
-      local left = not after:match("%s") and (not after:match("%p") or before:match("[%s%p]") ~= nil)
-      local right = not before:match("%s") and (not before:match("%p") or after:match("[%s%p]") ~= nil)
+      local code = src:byte(pos)
+      local n = 1
+      while src:byte(pos + n) == code do
+        n = n + 1
+      end
+      local before = pos > 1 and src:byte(pos - 1) or 32
+      local after = src:byte(pos + n) or 32
+      local left = not space_byte(after) and (not punct_byte(after) or space_byte(before) or punct_byte(before))
+      local right = not space_byte(before) and (not punct_byte(before) or space_byte(after) or punct_byte(after))
       local open, close = left, right
       if c == "_" then
-        open = left and (not right or before:match("%p") ~= nil)
-        close = right and (not left or after:match("%p") ~= nil)
+        open = left and (not right or punct_byte(before))
+        close = right and (not left or punct_byte(after))
       end
       -- `low` and `high` are the first and last marker still there for a closer (which
       -- takes them from the left) and an opener (which takes them from the right).
       delims[#delims + 1] =
-        { c = c, n = #run, low = #toks + 1, high = #toks + #run, open = open, close = close }
-      for i = pos, pos + #run - 1 do
+        { c = c, n = n, low = #toks + 1, high = #toks + n, open = open, close = close }
+      for i = pos, pos + n - 1 do
         push(i, i)
       end
-      done = pos + #run - 1
+      done = pos + n - 1
     end
     if not done and pos <= #src then
       push(pos, pos)
@@ -494,6 +503,30 @@ end
 local word, word_like, word_w = {}, {}, {}
 
 local function wrap(segs, max, src)
+  if max == math.huge then
+    -- Measuring a table cell: nothing can wrap, so the word/space state machine is wasted.
+    local simple = true
+    for _, seg in ipairs(segs) do
+      if seg[1]:find("[\n\t]") then
+        simple = false
+        break
+      end
+    end
+    if simple then
+      local row, longest = { src = src }, 0
+      for _, seg in ipairs(segs) do
+        local text = seg[1]
+        add(row, text, seg)
+        for run in text:gmatch("[^ ]+") do
+          local w = width(run)
+          if w > longest then
+            longest = w
+          end
+        end
+      end
+      return { row }, longest
+    end
+  end
   local rows, row, used = {}, { src = src }, 0
   local word_n, word_width = 0, 0
   local space, space_at, longest = nil, nil, 0
@@ -1413,7 +1446,8 @@ end
 function M.render(lines, opts)
   local max = math.max(20, opts.width)
   local rows = blocks(lines, 0, max, { prose = math.min(max, 100), reflow = opts.reflow, __pool = { n = 0 } })
-  local out, marks, src, headings = {}, {}, {}, {}
+  local out, marks, src, headings, lens = {}, {}, {}, {}, {}
+  local mn = 0
   for r, row in ipairs(rows) do
     local text
     if #row == 1 and row[1] then
@@ -1424,11 +1458,13 @@ function M.render(lines, opts)
         local hl = seg.hl
         if hl then
           for k = 1, #hl do
-            marks[#marks + 1] = { r - 1, 0, #text, hl = hl[k], priority = 100 + k }
+            mn = mn + 1
+            marks[mn] = { r - 1, 0, #text, hl = hl[k], priority = 100 + k }
           end
         end
         if seg.url and seg.url:match("^%a[%w+.-]+:") then
-          marks[#marks + 1] = { r - 1, 0, #text, url = seg.url, priority = 100 }
+          mn = mn + 1
+          marks[mn] = { r - 1, 0, #text, url = seg.url, priority = 100 }
         end
       end
     else
@@ -1439,11 +1475,13 @@ function M.render(lines, opts)
           local hl = seg.hl
           if hl then
             for k = 1, #hl do
-              marks[#marks + 1] = { r - 1, col, last, hl = hl[k], priority = 100 + k }
+              mn = mn + 1
+            marks[mn] = { r - 1, col, last, hl = hl[k], priority = 100 + k }
             end
           end
           if seg.url and seg.url:match("^%a[%w+.-]+:") then
-            marks[#marks + 1] = { r - 1, col, last, url = seg.url, priority = 100 }
+            mn = mn + 1
+          marks[mn] = { r - 1, col, last, url = seg.url, priority = 100 }
           end
         end
         parts[#parts + 1], col = seg[1], last
@@ -1458,11 +1496,12 @@ function M.render(lines, opts)
       end
     end
     out[r] = text
+    lens[r] = len
     src[r], headings[r] = row.src or 1, row.heading or false
   end
   -- Trailing spaces are gone, so highlights can't reach into them.
   for _, mark in ipairs(marks) do
-    mark[3] = math.min(mark[3], #out[mark[1] + 1])
+    mark[3] = math.min(mark[3], lens[mark[1] + 1])
   end
   return out, marks, src, headings
 end
