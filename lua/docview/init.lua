@@ -70,35 +70,30 @@ local function load()
   return view
 end
 
--- Thin forwarders with the public API's names and signatures.
-local function forward(name)
-  return function(...)
-    return load()[name](...)
-  end
-end
+local forwarded = {
+  convert = true,
+  convert_async = true,
+  text_lines = true,
+  set_keymaps = true,
+  render = true,
+  open_external = true,
+  goto_page = true,
+  toggle = true,
+  reload = true,
+  info = true,
+  install_hint = true,
+}
 
-for _, name in ipairs({
-  "convert",
-  "convert_async",
-  "text_lines",
-  "set_keymaps",
-  "render",
-  "open_external",
-  "goto_page",
-  "toggle",
-  "reload",
-  "info",
-  "install_hint",
-}) do
-  M[name] = forward(name)
-end
-
--- `docview.converters` is built lazily, but reads and whole-table writes must reach the
--- viewer's table, so both `converters.ext = ...` and `converters = {...}` work.
+-- `docview.converters` and the viewer's public API are resolved lazily on first use, so
+-- startup allocates no forwarder closures. Reads and whole-table writes to `converters`
+-- reach the viewer's table directly, so both `converters.ext = ...` and `converters = {...}` work.
 setmetatable(M, {
   __index = function(_, key)
     if key == "converters" then
       return load().converters
+    end
+    if forwarded[key] then
+      return load()[key]
     end
   end,
   __newindex = function(t, key, value)
@@ -195,12 +190,8 @@ end
 
 -- The bundled zip plugin opens .docx/.xlsx/.pptx/.odt with its own BufReadCmd and would
 -- append its archive listing to our buffer, so drop any other handler for the patterns.
-local function claim(patterns)
-  local wanted = {}
-  for _, p in ipairs(patterns) do
-    wanted[p] = true
-  end
-  for _, au in ipairs(api.nvim_get_autocmds({ event = "BufReadCmd" })) do
+local function claim(patterns, wanted)
+  for _, au in ipairs(api.nvim_get_autocmds({ event = "BufReadCmd", pattern = patterns })) do
     if au.group ~= group and wanted[au.pattern] then
       if au.id then
         pcall(api.nvim_del_autocmd, au.id)
@@ -211,8 +202,17 @@ local function claim(patterns)
   end
 end
 
+local function case_char(c)
+  return "[" .. c .. c:upper() .. "]"
+end
+
+local registered = false
+
 function M.register()
-  api.nvim_clear_autocmds({ group = group })
+  if registered then
+    api.nvim_clear_autocmds({ group = group })
+  end
+  registered = true
   watch_snacks()
   api.nvim_create_autocmd("FileType", {
     group = group,
@@ -230,32 +230,32 @@ function M.register()
   })
   -- Literal patterns for other plugins to be matched against, and one any-case pattern
   -- that opens the documents (e.g. *.[pP][dD][fF] for PDFs).
-  local patterns = {}
-  local alternatives = {}
+  local patterns, wanted, alternatives = {}, {}, {}
+  local pn, an = 0, 0
   for _, ext in ipairs(M.config.extensions) do
     local lower = ext:lower()
-    patterns[#patterns + 1] = "*." .. lower
-    patterns[#patterns + 1] = "*." .. ext:upper()
-    local any = {}
-    for i = 1, #lower do
-      local char = lower:sub(i, i)
-      local upper = char:upper()
-      any[i] = char ~= upper and ("[" .. char .. upper .. "]") or char
-    end
-    alternatives[#alternatives + 1] = table.concat(any)
+    local pl, pu = "*." .. lower, "*." .. ext:upper()
+    pn = pn + 1
+    patterns[pn] = pl
+    wanted[pl] = true
+    pn = pn + 1
+    patterns[pn] = pu
+    wanted[pu] = true
+    an = an + 1
+    alternatives[an] = lower:gsub("%l", case_char)
   end
-  if #patterns == 0 then
+  if pn == 0 then
     return
   end
-  local file_pattern = #alternatives == 1 and ("*." .. alternatives[1])
+  local file_pattern = an == 1 and ("*." .. alternatives[1])
     or ("*.{" .. table.concat(alternatives, ",") .. "}")
-  claim(patterns)
+  claim(patterns, wanted)
   api.nvim_create_autocmd("SourcePost", {
     group = group,
     pattern = "*zipPlugin.vim",
     desc = "docview: take documents back from the zip plugin",
     callback = function()
-      claim(patterns)
+      claim(patterns, wanted)
     end,
   })
   api.nvim_create_autocmd("BufReadCmd", {
@@ -263,7 +263,7 @@ function M.register()
     pattern = file_pattern,
     desc = "docview: render documents",
     callback = function(ev)
-      claim(patterns)
+      claim(patterns, wanted)
       M.render(ev.buf, ev.match)
     end,
   })

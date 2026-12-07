@@ -5,6 +5,11 @@
 -- to PDF, which takes a few seconds the first time, its text is shown instead.
 local M = {}
 
+local api = vim.api
+local uv = vim.uv
+local lower = string.lower
+local match = string.match
+
 -- Text of recently previewed documents, the newest few, so going back to one is instant.
 -- Failures aren't kept: a converter installed meanwhile should get its chance.
 ---@type table<string, {key:string, lines:string[], ft:string, reflow?:boolean}>
@@ -20,8 +25,8 @@ local function remember(path, entry)
   text_cache[path] = entry
 end
 
-local function cache_key(path)
-  local stat = vim.uv.fs_stat(path)
+local function cache_key(path, stat)
+  stat = stat or uv.fs_stat(path)
   if not stat then
     return ""
   end
@@ -31,23 +36,45 @@ local function cache_key(path)
 end
 
 local function title(ctx, path)
-  return ctx.item.preview_title or vim.fn.fnamemodify(path, ":t")
+  return ctx.item.preview_title or match(path, "[^/\\]+$") or path
+end
+
+local function file_ext(path)
+  local base = match(path, "[^/\\]+$") or path
+  local ext = match(base, ".+%.([^.]+)$")
+  return ext and lower(ext) or ""
+end
+
+local ext_ref, ext_len, ext_lookup
+local function is_document_ext(extensions, ext)
+  if ext == "" then
+    return false
+  end
+  if ext_ref ~= extensions or ext_len ~= #extensions then
+    ext_ref = extensions
+    ext_len = #extensions
+    ext_lookup = {}
+    for i = 1, ext_len do
+      ext_lookup[extensions[i]] = true
+    end
+  end
+  return ext_lookup[ext] == true
 end
 
 local function set_text(ctx, path, lines, ft, reflow)
   ctx.preview:reset()
   ctx.preview:set_title(title(ctx, path))
   local style, win = require("docview.style"), ctx.preview.win.win
-  if ft == "markdown" and style.enabled() and win and vim.api.nvim_win_is_valid(win) then
-    return style.preview(vim.api.nvim_win_get_buf(win), lines, reflow)
+  if ft == "markdown" and style.enabled() and win and api.nvim_win_is_valid(win) then
+    return style.preview(api.nvim_win_get_buf(win), lines, reflow)
   end
   ctx.preview:set_lines(lines)
   ctx.preview:highlight({ ft = ft })
 end
 
 -- Converts in the background, so moving through the picker never waits on pandoc.
-local function show_text(ctx, path, ext)
-  local key, hit = cache_key(path), text_cache[path]
+local function show_text(ctx, path, ext, stat)
+  local key, hit = cache_key(path, stat), text_cache[path]
   if hit and hit.key == key then
     return set_text(ctx, path, hit.lines, hit.ft, hit.reflow)
   end
@@ -61,7 +88,7 @@ local function show_text(ctx, path, ext)
     -- Only if the picker still shows this item as text: the pages may have taken over, in
     -- a buffer of their own (so check the one the preview window shows now).
     if ctx.preview.item == item and ctx.preview.win:valid() then
-      local shown = vim.api.nvim_win_get_buf(ctx.preview.win.win)
+      local shown = api.nvim_win_get_buf(ctx.preview.win.win)
       if not require("docview.pages").state[shown] then
         set_text(ctx, path, lines, ft, reflow)
       end
@@ -69,12 +96,12 @@ local function show_text(ctx, path, ext)
   end)
 end
 
-local function show_pages(ctx, path, ext)
+local function show_pages(ctx, path, ext, stat)
   local buf = ctx.preview:scratch()
   ctx.preview:set_title(title(ctx, path))
   require("docview.pages").show(buf, path, function()
     if ctx.preview.item == ctx.item and ctx.preview.win:valid() then
-      show_text(ctx, path, ext)
+      show_text(ctx, path, ext, stat)
     end
   end)
 end
@@ -87,16 +114,20 @@ function M.file(ctx)
     return false
   end
   local item = ctx.item
-  if item.buf and vim.api.nvim_buf_is_loaded(item.buf) then
+  if item.buf and api.nvim_buf_is_loaded(item.buf) then
     return false
   end
   local Snacks = require("snacks")
   local path = Snacks.picker.util.path(item)
-  if not path or vim.fn.isdirectory(path) == 1 or not vim.uv.fs_stat(path) then
+  if not path then
     return false
   end
-  local ext = vim.fn.fnamemodify(path, ":e"):lower()
-  if not vim.tbl_contains(docview.config.extensions, ext) then
+  local ext = file_ext(path)
+  if not is_document_ext(docview.config.extensions, ext) then
+    return false
+  end
+  local st = uv.fs_stat(path)
+  if not st or st.type == "directory" then
     return false
   end
 
@@ -106,11 +137,11 @@ function M.file(ctx)
     pages.prepare(path, function(ready)
       if ready then
         waiting = false
-        return show_pages(ctx, path, ext)
+        return show_pages(ctx, path, ext, st)
       end
       -- Converted later: only switch if the picker still shows this item.
       if ctx.preview.item == item and ctx.preview.win:valid() then
-        show_pages(ctx, path, ext)
+        show_pages(ctx, path, ext, st)
       end
     end)
     if not waiting then
@@ -121,7 +152,7 @@ function M.file(ctx)
     return false
   end
 
-  show_text(ctx, path, ext)
+  show_text(ctx, path, ext, st)
   return true
 end
 
@@ -131,8 +162,12 @@ local markdown_options = { wrap = true, linebreak = true, breakindent = true, co
 local own_options = {}
 
 local function restore_options(win)
-  for name, value in pairs(own_options[win] or {}) do
-    vim.api.nvim_set_option_value(name, value, { scope = "local", win = win })
+  local saved = own_options[win]
+  if not saved then
+    return
+  end
+  for name, value in pairs(saved) do
+    api.nvim_set_option_value(name, value, { scope = "local", win = win })
   end
   own_options[win] = nil
 end
