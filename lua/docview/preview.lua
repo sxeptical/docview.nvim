@@ -55,7 +55,7 @@ local function is_document_ext(extensions, ext)
     ext_len = #extensions
     ext_lookup = {}
     for i = 1, ext_len do
-      ext_lookup[extensions[i]] = true
+      ext_lookup[lower(extensions[i])] = true
     end
   end
   return ext_lookup[ext] == true
@@ -147,7 +147,8 @@ function M.file(ctx)
     if not waiting then
       return true
     end
-  elseif Snacks.image.supports(path) and Snacks.image.config.enabled ~= false then
+  elseif Snacks.image and Snacks.image.supports and Snacks.image.supports(path)
+    and (not Snacks.image.config or Snacks.image.config.enabled ~= false) then
     -- No page view here, but snacks can still draw the first page of a PDF.
     return false
   end
@@ -166,10 +167,13 @@ local function restore_options(win)
   if not saved then
     return
   end
+  own_options[win] = nil
+  if not api.nvim_win_is_valid(win) then
+    return
+  end
   for name, value in pairs(saved) do
     api.nvim_set_option_value(name, value, { scope = "local", win = win })
   end
-  own_options[win] = nil
 end
 
 -- Styles the preview snacks made of a Markdown file, which keeps its lines: search results
@@ -186,9 +190,11 @@ local function style_markdown(ctx)
   if not require("docview.style").preview_file(buf, match) then
     return
   end
-  own_options[win] = {}
+  own_options[win] = own_options[win] or {}
   for name, value in pairs(markdown_options) do
-    own_options[win][name] = vim.api.nvim_get_option_value(name, { scope = "local", win = win })
+    if own_options[win][name] == nil then
+      own_options[win][name] = vim.api.nvim_get_option_value(name, { scope = "local", win = win })
+    end
     vim.api.nvim_set_option_value(name, value, { scope = "local", win = win })
   end
   if match then
@@ -200,24 +206,24 @@ end
 
 --- Makes snacks' file previewer hand documents to `M.file`, and styles its Markdown files.
 function M.hook()
+  local ok, previewers = pcall(require, "snacks.picker.preview")
+  if not ok or type(previewers) ~= "table" or previewers._docview then
+    return
+  end
   vim.api.nvim_create_autocmd("WinClosed", {
     group = vim.api.nvim_create_augroup("docview.preview", { clear = true }),
     callback = function(ev)
       own_options[tonumber(ev.match)] = nil
     end,
   })
-  local ok, previewers = pcall(require, "snacks.picker.preview")
-  if not ok or type(previewers) ~= "table" or previewers._docview then
-    return
-  end
   local file = previewers.file
   previewers.file = function(ctx)
+    if ctx.win then
+      restore_options(ctx.win)
+    end
     local handled, res = pcall(M.file, ctx)
     if handled and res then
       return
-    end
-    if ctx.win then
-      restore_options(ctx.win)
     end
     local result = file(ctx)
     pcall(style_markdown, ctx)

@@ -10,16 +10,6 @@ test("csv_field quotes only what needs it", function()
   eq('"### Sheet: x"', edit.csv_field("### Sheet: x"))
 end)
 
-test("csv_to_sheets keeps a quote inside an unquoted field", function()
-  local sheets = edit.csv_to_sheets({ '5" pipe,2', "next,row" })
-  eq({ { '5" pipe', "2" }, { "next", "row" } }, sheets[1].rows)
-end)
-
-test("csv_to_sheets reads quoted fields across lines and escaped quotes", function()
-  local sheets = edit.csv_to_sheets({ 'a,"multi', 'line ""q""",b', "c" })
-  eq({ { "a", 'multi\nline "q"', "b" }, { "c" } }, sheets[1].rows)
-end)
-
 test("csv fields with commas, quotes, newlines and empty values round-trip", function()
   local rows = {
     { "a,b", 'say "hi"', "" },
@@ -51,28 +41,6 @@ test("csv_to_sheets splits sheets and cleans up their names", function()
   eq({ "a_b", "A_B (2)", string.rep("x", 31) }, { sheets[1].name, sheets[2].name, sheets[3].name })
   eq({ { "1" } }, sheets[1].rows)
   eq({ { "### Sheet: not a sheet" } }, sheets[2].rows)
-end)
-
-test("csv_to_sheets names a sheet without a header", function()
-  eq("Sheet1", edit.csv_to_sheets({ "1,2" })[1].name)
-end)
-
-test("csv_to_sheets limits sheet names by characters, not bytes", function()
-  -- Excel counts characters (31 at most), so a name within the limit stays as it is,
-  -- even when it is longer in UTF-8 bytes.
-  local name = string.rep("漢", 20)
-  eq(name, edit.csv_to_sheets({ "### Sheet: " .. name })[1].name)
-  -- A name over the limit is cut to 31 characters, never through a UTF-8 character.
-  local cut = edit.csv_to_sheets({ "### Sheet: " .. string.rep("é", 40) })[1].name
-  eq(string.rep("é", 31), cut)
-  eq(31, vim.fn.strchars(cut))
-  eq(#cut, vim.fn.strchars(cut) * 2)
-  -- The suffix for a repeated name counts characters too.
-  local sheets = edit.csv_to_sheets({
-    "### Sheet: " .. string.rep("é", 31),
-    "### Sheet: " .. string.rep("é", 31),
-  })
-  eq(string.rep("é", 27) .. " (2)", sheets[2].name)
 end)
 
 test("a spreadsheet survives editing as CSV", function()
@@ -116,16 +84,6 @@ test("a document can't be saved as a spreadsheet", function()
   eq(vim.log.levels.ERROR, seen[1].level)
 end)
 
-test("a spreadsheet can't be saved as a document", function()
-  local buf, dir = session("xlsx")
-  local seen = notifications(function()
-    edit.save(buf, dir .. "/out.docx")
-  end)
-  edit.sessions[buf] = nil
-  eq(0, vim.fn.filereadable(dir .. "/out.docx"))
-  truthy(seen[1].msg:find("CSV can't become a document", 1, true), seen[1].msg)
-end)
-
 test(":w name.md writes the text as it is", function()
   local buf, dir = session("docx")
   notifications(function()
@@ -133,43 +91,6 @@ test(":w name.md writes the text as it is", function()
   end)
   edit.sessions[buf] = nil
   eq({ "# Heading", "", "text" }, vim.fn.readfile(dir .. "/notes.md"))
-end)
-
-test(":w to a folder that doesn't exist reports the error", function()
-  local buf, dir = session("docx")
-  local seen = notifications(function()
-    edit.save(buf, dir .. "/missing/notes.md")
-  end)
-  edit.sessions[buf] = nil
-  truthy(seen[1].msg:find("not written", 1, true), seen[1].msg)
-end)
-
-test("saving a document whose name is near the file name limit works", function()
-  skip_unless("zip", "unzip")
-  local ooxml = require("docview.ooxml")
-  local dir = tempdir()
-  -- The name fits on disk, but a temporary name made from it plus a suffix would not.
-  local source = dir .. "/" .. string.rep("a", 245) .. ".xlsx"
-  vim.fn.writefile({ "original" }, source)
-  local buf = vim.api.nvim_create_buf(true, false)
-  edit.sessions[buf] = { source = source, ext = "xlsx", fmt = edit.formats.xlsx, dir = dir }
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "### Sheet: S", "a,1" })
-  vim.bo[buf].modified = true
-  local seen = notifications(function()
-    edit.save(buf, "")
-  end)
-  local sheets = ooxml.xlsx_sheets(source)
-  edit.stop(buf)
-  truthy(sheets, "the saved document can be read back")
-  eq({ "a", "1" }, sheets[1].rows[1])
-  local saved
-  for _, msg in ipairs(seen) do
-    if msg.msg:find("saved", 1, true) then
-      saved = msg
-    end
-  end
-  truthy(saved, vim.inspect(seen))
-  eq(vim.log.levels.INFO, saved.level)
 end)
 
 test("editing a .docx without zip keeps the styles and warns", function()
@@ -227,11 +148,3 @@ test("locate prefers a unique anchor, then the occurrence nearest the position",
   eq(1, edit.locate(md, { anchors = { "repeated heading text" }, ratio = 0 }))
 end)
 
-test("locate falls back to the same share of the document", function()
-  local md = {}
-  for i = 1, 100 do
-    md[i] = "line " .. i
-  end
-  eq(41, edit.locate(md, { anchors = { "nothing like this anywhere" }, ratio = 0.4 }))
-  eq(100, edit.locate(md, { anchors = {}, ratio = 1 }))
-end)

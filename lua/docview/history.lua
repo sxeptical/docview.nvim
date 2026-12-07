@@ -5,7 +5,6 @@
 -- picker where each can be previewed, opened, compared with the current version or restored.
 local M = {}
 
-local api = vim.api
 local uv = vim.uv
 local match = string.match
 local sub = string.sub
@@ -214,7 +213,7 @@ local function document_text(file, ext, cb)
   local opts = { text = true, timeout = require("docview").config.timeout }
   local ok = pcall(vim.system, { "pandoc", "--from=" .. from, "--to=gfm", "--wrap=none", file }, opts, function(r)
     vim.schedule(function()
-      if r.code == 0 then
+      if r.code == 0 and (r.signal or 0) == 0 then
         cb(vim.split(r.stdout, "\n", { plain = true }), "markdown")
       else
         viewer_text()
@@ -290,9 +289,11 @@ function M.restore(path, version, opts)
       return
     end
   end
-  local saved, err = M.backup(path)
-  if not saved then
-    return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
+  if vim.uv.fs_stat(path) then
+    local saved, err = M.backup(path)
+    if not saved then
+      return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
+    end
   end
   -- A short temporary name: the document's own name plus a suffix can be too long for the
   -- filesystem (a name near the 255-byte limit could never be restored).

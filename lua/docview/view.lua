@@ -325,8 +325,13 @@ function M.convert_async(path, ext, cb)
       return fail(ok and err or text)
     end
     local function start(done)
+      local argv_ok, argv = pcall(conv.argv, path)
+      if not argv_ok then
+        done()
+        return fail(argv)
+      end
       local opts = { text = true, timeout = docview.config.timeout, env = conv.env }
-      local ok, err = pcall(vim.system, conv.argv(path), opts, function(r)
+      local ok, err = pcall(vim.system, argv, opts, function(r)
         vim.schedule(function()
           done()
           -- vim.system kills a process that runs past the timeout and reports code 124. A
@@ -431,16 +436,22 @@ function M.set_keymaps(buf, skip)
     require("docview.history").pick()
   end, "Earlier versions")
   map("next_page", function()
+    local found = 0
     for _ = 1, vim.v.count1 do
-      vim.fn.search(page_pattern, "W")
+      found = vim.fn.search(page_pattern, "W")
     end
-    vim.cmd("normal! zt")
+    if found > 0 then
+      vim.cmd("normal! zt")
+    end
   end, "Next page")
   map("prev_page", function()
+    local found = 0
     for _ = 1, vim.v.count1 do
-      vim.fn.search(page_pattern, "bW")
+      found = vim.fn.search(page_pattern, "bW")
     end
-    vim.cmd("normal! zt")
+    if found > 0 then
+      vim.cmd("normal! zt")
+    end
   end, "Previous page")
   map("goto_page", function()
     docview.goto_page(vim.v.count > 0 and vim.v.count or nil)
@@ -502,11 +513,14 @@ local function show_text(buf, path, note, on_done)
   docview.set_keymaps(buf)
   docview.convert_async(path, ext, function(text, conv)
     -- Skip if the buffer is gone, switched to pages or editing, or loading again.
-    local state = vim.api.nvim_buf_is_valid(buf) and vim.b[buf].docview
-    if text_jobs[buf] ~= job or not state or state.view ~= "text" then
+    if text_jobs[buf] ~= job then
       return
     end
     text_jobs[buf] = nil
+    local state = vim.api.nvim_buf_is_valid(buf) and vim.b[buf].docview
+    if not state or state.view ~= "text" then
+      return
+    end
     local lines, ft = docview.text_lines(path, ext, text, conv)
     finish(lines, ft, text and conv or nil)
   end)
@@ -556,7 +570,9 @@ function M.render(buf, path, view, on_done)
   if package.loaded["docview.edit"] then
     require("docview.edit").stop(buf)
   end
-  require("docview.style").stop(buf)
+  if package.loaded["docview.style"] then
+    require("docview.style").stop(buf)
+  end
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].swapfile = false
 
@@ -699,9 +715,9 @@ function M.reload()
   if not state then
     return
   end
-  local view, win = vim.fn.winsaveview(), vim.api.nvim_get_current_win()
-  docview.render(vim.api.nvim_get_current_buf(), state.source, state.view, function()
-    if vim.api.nvim_win_is_valid(win) then
+  local buf, view, win = vim.api.nvim_get_current_buf(), vim.fn.winsaveview(), vim.api.nvim_get_current_win()
+  docview.render(buf, state.source, state.view, function()
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
       vim.api.nvim_win_call(win, function()
         vim.fn.winrestview(view)
       end)

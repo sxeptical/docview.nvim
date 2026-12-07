@@ -250,12 +250,18 @@ local function has_wide_or_tab(s)
 end
 
 local function width(s)
+  if find(s, "\t", 1, true) then
+    return vim.fn.strdisplaywidth(s)
+  end
   local w = width_cache[s]
   if w ~= nil then
     return w
   end
   w = has_wide_or_tab(s) and vim.fn.strdisplaywidth(s) or #s
-  if #s <= 32 and width_cached < 8192 then
+  if #s <= 32 then
+    if width_cached >= 8192 then
+      width_cache, width_cached = {}, 0
+    end
     width_cache[s], width_cached = w, width_cached + 1
   end
   return w
@@ -438,11 +444,14 @@ local function tag_char(s, i)
     end
     return
   end
+  if b < 0xC2 or b > 0xF4 then
+    return
+  end
   local len = b < 0xE0 and 2 or (b < 0xF0 and 3 or 4)
   if i + len - 1 > #s then
     return
   end
-  local cp = b % 32
+  local cp = b < 0xE0 and (b % 32) or (b < 0xF0 and (b % 16) or (b % 8))
   for k = 1, len - 1 do
     cp = cp * 64 + (s:byte(i + k) % 64)
   end
@@ -699,6 +708,7 @@ function M.inline(src, opts)
   local has_closer = false
 
   local pos, nsrc = 1, #src
+  local src_lower
   local special = special_for(opts)
   while pos <= nsrc do
     -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
@@ -845,7 +855,8 @@ function M.inline(src, opts)
               end
             elseif html_styles[name] and byte(tag, 2) ~= 47 then
               -- What it applies to, up to its end.
-              local from, to = find(src:lower(), "</" .. name .. ">", done + 1, true)
+              src_lower = src_lower or src:lower()
+              local from, to = find(src_lower, "</" .. name .. ">", done + 1, true)
               if from then
                 inline_nested(toks, src, opts, done + 1, from - 1, html_styles[name])
                 inline_push(toks, src, opts, from, to, "")
@@ -1289,6 +1300,12 @@ local function wrap(segs, limit, src)
   end
   local rows, longest = w_rows, w_longest
   w_rows, w_row, w_cur_like, w_cur_src = nil, nil, nil, nil
+  for i = 1, an do
+    a_src[i], a_seg[i] = nil, nil
+  end
+  for i = 1, #cur_buf do
+    cur_buf[i] = nil
+  end
   return rows, longest
 end
 
@@ -2301,7 +2318,7 @@ local function property_rows(lines, last, src, max)
         if k > 1 then
           segs[#segs + 1] = { "  " }
         end
-        segs[#segs + 1] = { unquote(item), hl = { "DocviewPropertyValue" } }
+        segs[#segs + 1] = { item, hl = { "DocviewPropertyValue" } }
       end
       local wrapped = wrap(segs, math.max(4, value_width), src)
       for k, row in ipairs(wrapped) do
@@ -2753,12 +2770,13 @@ function blocks(lines, base, limit, opts, depth, top)
       if note then
         local sub_lines, after = collect_item(lines, i, note_text, 4)
         local label = "[" .. note .. "] "
-        local rows = blocks(sub_lines, src - 1, limit - #label, opts, depth)
+        local lw = width(label)
+        local rows = blocks(sub_lines, src - 1, limit - lw, opts, depth)
         if #rows == 0 then
           -- An empty definition still shows that it exists, like a non-empty one.
           rows = { {} }
         end
-        blocks_put(out, prefixed(rows, { label, hl = { "@markup.link" } }, { rep_space(#label) }))
+        blocks_put(out, prefixed(rows, { label, hl = { "@markup.link" } }, { rep_space(lw) }))
         i = after
         goto continue
       end
@@ -2863,6 +2881,10 @@ local shells = {}
 for name in ("bash sh shell zsh fish console shellsession shell-session terminal powershell ps1 pwsh"):gmatch("%S+") do
   shells[name] = true
 end
+local shell_keywords = {}
+for kw in ("if then else fi for while do done case esac function"):gmatch("%S+") do
+  shell_keywords[kw] = true
+end
 
 --- Which lines of a shell code block are commands to type, as `{ typed }` with the length of a
 --- prompt that is there already ("$ "); false for comments, output and continued lines. Nil
@@ -2886,7 +2908,7 @@ function M.prompts(code, language)
       local comment = text:sub(1, 1) == "#"
       if text:match("^#!") or text:find("<<", 1, true) or text:match("%(%)%s*{?$") or text:match("^[})]")
         or (quotes and not comment)
-        or vim.tbl_contains({ "if", "then", "else", "fi", "for", "while", "do", "done", "case", "esac", "function" }, word)
+        or (word and shell_keywords[word])
       then
         return
       end
@@ -2900,12 +2922,14 @@ function M.prompts(code, language)
 end
 
 M.list_marker = list_marker
+M.front_matter_end = front_matter_end
 
 --- A table, `lines`, as rows of segments at most `max` wide, and how wide it is.
 function M.table_rows(lines, max)
   local indent = #lines[1]:match("^ *")
+  local obs = obsidian_enabled()
   local rows = blocks(dedent(lines), 0, math.max(20, max - indent),
-    { prose = 100, reflow = true, html = true, __pool = { n = 0 } })
+    { prose = 100, reflow = true, html = true, obsidian = obs, wiki = obs, __pool = { n = 0 } })
   local widest = 0
   for _, row in ipairs(rows) do
     table.insert(row, 1, { (" "):rep(indent) })

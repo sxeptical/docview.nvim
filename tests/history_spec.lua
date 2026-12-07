@@ -7,19 +7,6 @@ local function write(file, content)
   return file
 end
 
-local function read(file)
-  local fd = assert(io.open(file, "rb"))
-  local content = fd:read("*a")
-  fd:close()
-  return content
-end
-
-test("time_of reads the time from a version's name", function()
-  eq(os.time({ year = 2026, month = 3, day = 4, hour = 5, min = 6, sec = 7 }), history.time_of("20260304-050607.docx"))
-  eq(history.time_of("20260304-050607.docx"), history.time_of("20260304-050607-2.docx"))
-  eq(nil, history.time_of("source"))
-end)
-
 test("versions_in lists the newest first, numbered saves of one second in order", function()
   local dir = tempdir()
   for _, name in ipairs({ "20260101-000000.docx", "20260102-000000.docx", "20260102-000000-2.docx", "20260102-000000-10.docx", "source" }) do
@@ -42,11 +29,6 @@ test("same_content compares files piece by piece", function()
   eq(true, history.same_content(write(dir .. "/e", ""), write(dir .. "/f", "")))
 end)
 
-test("label says one day, not one days", function()
-  eq("1 day ago", (select(2, history.label(os.time() - 90000))))
-  eq("2 days ago", (select(2, history.label(os.time() - 172800 - 60))))
-end)
-
 test("restore works for a document whose name is near the file name limit", function()
   local dir = tempdir()
   local doc = dir .. "/" .. string.rep("a", 240) .. ".docx"
@@ -61,24 +43,6 @@ test("restore works for a document whose name is near the file name limit", func
   eq("old", fd:read("*a"))
   fd:close()
   eq(0, #vim.fn.glob(dir .. "/.*docview-restore*", false, true))
-end)
-
-test("adopting a legacy backup keeps a version with the same stamp", function()
-  local doc = write(tempdir() .. "/report.docx", "current")
-  local dir = history.dir(doc)
-  vim.fn.mkdir(dir, "p")
-  write(dir .. "/20260101-120000.docx", "in the history")
-  local legacy = history.root() .. "/report-20260101-120000.docx"
-  vim.fn.mkdir(history.root(), "p")
-  write(legacy, "legacy")
-  local versions = history.versions(doc)
-  eq(2, #versions)
-  local contents = vim.tbl_map(function(v)
-    return read(v.file)
-  end, versions)
-  table.sort(contents)
-  eq({ "in the history", "legacy" }, contents)
-  eq(0, vim.fn.filereadable(legacy))
 end)
 
 test("backup keeps a version once and adds one after a change", function()

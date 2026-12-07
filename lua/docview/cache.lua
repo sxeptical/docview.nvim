@@ -80,9 +80,6 @@ function remove_tree(dir, depth)
       local sub_total, sub_removed = remove_tree(full, depth > 1 and depth - 1 or 0)
       total = total + sub_total
       removed = removed or sub_removed
-      if uv.fs_rmdir(full) then
-        removed = true
-      end
     else
       local size = 0
       if depth > 0 and kind == "file" then
@@ -150,6 +147,13 @@ local function editing(dir)
       return true
     end
   end
+  local pid = tonumber(match(dir, "/edit/%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%-(%d+)$"))
+  if pid and pid ~= uv.os_getpid() then
+    local alive, err = uv.kill(pid, 0)
+    if alive ~= nil or err == "EPERM" then
+      return true
+    end
+  end
   return false
 end
 
@@ -201,7 +205,7 @@ function M.prune(on_done)
   -- chunk files that are too old go, and what is left makes up the folder's size.
   local base, zoom_limit = require("docview").config.pages.dpi, cfg.zoom_age_days * DAY
   local function apply_files(r)
-    local total, deleted = 0, false
+    local total, deleted, active = 0, false, in_use(r.dir)
     for _, f in ipairs(r.files) do
       if f.kind == "file" then
         if f.name == "source" and r.source_size then
@@ -210,12 +214,12 @@ function M.prune(on_done)
         else
           local fst = f.stat
           local remove
-          if fst and now - fst.mtime.sec > DAY then
+          if not active and fst and now - fst.mtime.sec > DAY then
             -- Renders write chunk-*.png first and rename them; one left by a killed render
             -- (or a killed Neovim) is useless. No render takes a day, so none is running.
             remove = match(f.name, "^chunk%-.*%.png$") ~= nil
           end
-          if fst and not remove and now - fst.mtime.sec > zoom_limit then
+          if not active and fst and not remove and now - fst.mtime.sec > zoom_limit then
             -- Only old files can be zoomed-in renders; fresh ones skip the name parsing.
             local dpi = match(f.name, "^page%-%d+%-(%d+)%.png$")
             remove = dpi and tonumber(dpi) ~= base
@@ -263,10 +267,14 @@ function M.prune(on_done)
       return
     end
     stopped = true
+    local pending = waiting
     waiting = nil
     local message = "docview: cache cleanup failed: " .. tostring(err)
     vim.schedule(function()
       vim.notify(message, vim.log.levels.WARN)
+      for _, cb in ipairs(pending or {}) do
+        cb(nil, err)
+      end
     end)
   end
 

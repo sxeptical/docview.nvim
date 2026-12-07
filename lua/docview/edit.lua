@@ -5,8 +5,6 @@
 -- (docview.history): on every save, or only the first of a session (config.edit.backup).
 local M = {}
 
-local api = vim.api
-local uv = vim.uv
 local byte = string.byte
 local find = string.find
 local gsub = string.gsub
@@ -33,7 +31,6 @@ M.formats = {
 M.sessions = {}
 
 local group = vim.api.nvim_create_augroup("docview.edit", { clear = true })
-local sheet_marker = "^### Sheet: (.*)$"
 
 local function notify(msg, level)
   vim.notify("docview: " .. msg, level or vim.log.levels.INFO)
@@ -406,8 +403,9 @@ local function make_reference(s)
       .. require("docview.install").hint("zip") .. ")", vim.log.levels.WARN)
     return true
   end
+  local zip_globs = { ["["] = "[[]", ["*"] = "[*]", ["?"] = "[?]" }
   local function read(member)
-    return exec({ "unzip", "-p", ref, member }) or ""
+    return exec({ "unzip", "-p", ref, (member:gsub("[%[%*%?]", zip_globs)) }) or ""
   end
   local listing = exec({ "unzip", "-Z1", ref }) or ""
   local keep = {}
@@ -421,7 +419,7 @@ local function make_reference(s)
   local drop = {}
   for target in read("word/_rels/document.xml.rels"):gmatch('Target="media/([^"]+)"') do
     if not keep[target] then
-      drop[#drop + 1] = "word/media/" .. target
+      drop[#drop + 1] = ("word/media/" .. target):gsub("[%[%*%?]", zip_globs)
     end
   end
   if #drop > 0 then
@@ -698,6 +696,9 @@ function M.stop(buf)
     require("docview.pages").stop(s.preview)
     vim.api.nvim_buf_delete(s.preview, { force = true })
   end
+  if s.dir and vim.startswith(s.dir, require("docview.cache").root() .. "/edit/") then
+    vim.fn.delete(s.dir, "rf")
+  end
 end
 
 function M.start(buf)
@@ -731,11 +732,13 @@ function M.start(buf)
   if fmt.reference then
     local ok, rerr = make_reference(s)
     if not ok then
+      vim.fn.delete(s.dir, "rf")
       return notify("could not open for editing: could not copy the document: " .. tostring(rerr), vim.log.levels.ERROR)
     end
   end
   local lines, err = to_text(s)
   if not lines then
+    vim.fn.delete(s.dir, "rf")
     err = require("docview.install").pandoc_too_old(err) or err
     return notify("could not open for editing: " .. err, vim.log.levels.ERROR)
   end

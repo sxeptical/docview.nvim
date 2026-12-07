@@ -20,9 +20,18 @@ if not ok_tnew then
   end
 end
 
+local zip_globs = { ["["] = "[[]", ["*"] = "[*]", ["?"] = "[?]" }
+local function zip_escape(member)
+  return (member:gsub("[%[%*%?]", zip_globs))
+end
+
 local function unzip_list(path)
-  local r = vim.system({ "unzip", "-Z1", path }, { text = true }):wait()
-  if r.code ~= 0 then
+  local ok, proc = pcall(vim.system, { "unzip", "-Z1", vim.fn.fnamemodify(path, ":p") }, { text = true, timeout = 30000 })
+  if not ok then
+    return nil
+  end
+  local r = proc:wait()
+  if r.code ~= 0 or (r.signal or 0) ~= 0 then
     return nil
   end
   return vim.split(r.stdout, "\n", { trimempty = true })
@@ -40,8 +49,12 @@ local function expand_cdata(xml)
 end
 
 local function unzip_read(path, member)
-  local r = vim.system({ "unzip", "-p", path, member }, { text = true }):wait()
-  if r.code ~= 0 or r.stdout == "" then
+  local ok, proc = pcall(vim.system, { "unzip", "-p", vim.fn.fnamemodify(path, ":p"), zip_escape(member) }, { text = true, timeout = 30000 })
+  if not ok then
+    return nil
+  end
+  local r = proc:wait()
+  if r.code ~= 0 or (r.signal or 0) ~= 0 or r.stdout == "" then
     return nil
   end
   return expand_cdata(r.stdout)
@@ -713,8 +726,8 @@ function M.xlsx_sheets(path, opts)
             local cpos = find(xml, "<c", rgt + 1, true)
             while cpos and cpos < rend do
               local cb = byte(xml, cpos + 2)
-              if cb == 32 or cb == 9 or cb == 10 or cb == 13 then
-                local cgt = find(xml, ">", cpos + 3, true)
+              if cb == 32 or cb == 9 or cb == 10 or cb == 13 or cb == 62 then
+                local cgt = cb == 62 and (cpos + 2) or find(xml, ">", cpos + 3, true)
                 if not cgt or cgt >= rend then
                   break
                 end
@@ -850,6 +863,9 @@ end
 local xml_escapes = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }
 
 local function xml_escape(s)
+  if find(s, "[%z\1-\8\11\12\14-\31]") then
+    s = s:gsub("[%z\1-\8\11\12\14-\31]", "")
+  end
   if not find(s, '[&<>"]') then
     return s
   end
@@ -962,73 +978,86 @@ function M.write_xlsx(out, sheets)
   -- zip runs in the temporary folder, which a relative path would point into.
   out = vim.fn.fnamemodify(out, ":p")
   local dir = vim.fn.tempname()
-  local function write(name, content)
-    local file = dir .. "/" .. name
-    vim.fn.mkdir(vim.fn.fnamemodify(file, ":h"), "p")
-    local fd = assert(io.open(file, "wb"))
-    fd:write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', content)
-    fd:close()
-  end
+  local ok, res, err = pcall(function()
+    local function write(name, content)
+      local file = dir .. "/" .. name
+      vim.fn.mkdir(vim.fn.fnamemodify(file, ":h"), "p")
+      local fd = assert(io.open(file, "wb"))
+      fd:write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', content)
+      fd:close()
+    end
 
-  local ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
-  local rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-  local overrides, entries, rels = {}, {}, {}
-  local cells = table_new(16, 0)
-  for i, sheet in ipairs(sheets) do
-    local rows, rn = table_new(#sheet.rows, 0), 0
-    for r, values in ipairs(sheet.rows) do
-      local cn = 0
-      for c, v in ipairs(values) do
-        if v ~= "" then
-          local ref = column_letters(c) .. r
-          cn = cn + 1
-          if #v > 1 and byte(v, 1) == 61 then -- '='
-            cells[cn] = '<c r="' .. ref .. '"><f>' .. xml_escape(sub(v, 2)) .. "</f></c>"
-          elseif M.is_number(v) then
-            cells[cn] = '<c r="' .. ref .. '"><v>' .. v .. "</v></c>"
-          elseif v == "TRUE" then
-            cells[cn] = '<c r="' .. ref .. '" t="b"><v>1</v></c>'
-          elseif v == "FALSE" then
-            cells[cn] = '<c r="' .. ref .. '" t="b"><v>0</v></c>'
-          else
-            cells[cn] = '<c r="' .. ref .. '" t="inlineStr"><is><t xml:space="preserve">' .. xml_escape(v) .. "</t></is></c>"
+    local ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    local rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    local overrides, entries, rels = {}, {}, {}
+    local cells = table_new(16, 0)
+    for i, sheet in ipairs(sheets) do
+      local rows, rn = table_new(#sheet.rows, 0), 0
+      for r, values in ipairs(sheet.rows) do
+        local cn = 0
+        for c, v in ipairs(values) do
+          if v ~= "" then
+            local ref = column_letters(c) .. r
+            cn = cn + 1
+            if #v > 1 and byte(v, 1) == 61 then -- '='
+              cells[cn] = '<c r="' .. ref .. '"><f>' .. xml_escape(sub(v, 2)) .. "</f></c>"
+            elseif M.is_number(v) then
+              cells[cn] = '<c r="' .. ref .. '"><v>' .. v .. "</v></c>"
+            elseif v == "TRUE" then
+              cells[cn] = '<c r="' .. ref .. '" t="b"><v>1</v></c>'
+            elseif v == "FALSE" then
+              cells[cn] = '<c r="' .. ref .. '" t="b"><v>0</v></c>'
+            else
+              cells[cn] = '<c r="' .. ref .. '" t="inlineStr"><is><t xml:space="preserve">' .. xml_escape(v) .. "</t></is></c>"
+            end
           end
         end
+        if cn > 0 then
+          rn = rn + 1
+          rows[rn] = '<row r="' .. r .. '">' .. concat(cells, "", 1, cn) .. "</row>"
+        end
       end
-      if cn > 0 then
-        rn = rn + 1
-        rows[rn] = '<row r="' .. r .. '">' .. concat(cells, "", 1, cn) .. "</row>"
+      write(("xl/worksheets/sheet%d.xml"):format(i), "<worksheet " .. ns .. "><sheetData>" .. concat(rows, "", 1, rn) .. "</sheetData></worksheet>")
+      overrides[#overrides + 1] = ('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'):format(i)
+      entries[#entries + 1] = ('<sheet name="%s" sheetId="%d" r:id="rId%d"/>'):format(xml_escape(sheet.name), i, i)
+      rels[#rels + 1] = ('<Relationship Id="rId%d" Type="%s/worksheet" Target="worksheets/sheet%d.xml"/>'):format(i, rel_ns, i)
+    end
+    rels[#rels + 1] = ('<Relationship Id="rId%d" Type="%s/styles" Target="styles.xml"/>'):format(#sheets + 1, rel_ns)
+
+    write("[Content_Types].xml", concat({
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+      '<Default Extension="xml" ContentType="application/xml"/>',
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+      concat(overrides),
+      "</Types>",
+    }))
+    write("_rels/.rels", ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="%s/officeDocument" Target="xl/workbook.xml"/></Relationships>'):format(rel_ns))
+    -- Formulas are written without cached results, so ask the app to calculate on open.
+    write("xl/workbook.xml", ('<workbook %s xmlns:r="%s"><sheets>%s</sheets><calcPr fullCalcOnLoad="1"/></workbook>'):format(ns, rel_ns, concat(entries)))
+    write("xl/_rels/workbook.xml.rels", ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>'):format(concat(rels)))
+    write("xl/styles.xml", ("<styleSheet %s><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"):format(ns))
+
+    local tmp = dir .. "/out.xlsx"
+    local r = vim.system({ "zip", "-q", "-X", "-r", tmp, "[Content_Types].xml", "_rels", "xl" }, { cwd = dir, timeout = 30000 }):wait()
+    if r.code ~= 0 or (r.signal or 0) ~= 0 then
+      return nil, "zip failed: " .. (r.stderr or "")
+    end
+    local moved, merr = vim.uv.fs_rename(tmp, out)
+    if not moved then
+      local copied, cerr = vim.uv.fs_copyfile(tmp, out)
+      if not copied then
+        return nil, "could not write " .. out .. ": " .. tostring(cerr or merr)
       end
     end
-    write(("xl/worksheets/sheet%d.xml"):format(i), "<worksheet " .. ns .. "><sheetData>" .. concat(rows, "", 1, rn) .. "</sheetData></worksheet>")
-    overrides[#overrides + 1] = ('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'):format(i)
-    entries[#entries + 1] = ('<sheet name="%s" sheetId="%d" r:id="rId%d"/>'):format(xml_escape(sheet.name), i, i)
-    rels[#rels + 1] = ('<Relationship Id="rId%d" Type="%s/worksheet" Target="worksheets/sheet%d.xml"/>'):format(i, rel_ns, i)
-  end
-  rels[#rels + 1] = ('<Relationship Id="rId%d" Type="%s/styles" Target="styles.xml"/>'):format(#sheets + 1, rel_ns)
-
-  write("[Content_Types].xml", concat({
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
-    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
-    '<Default Extension="xml" ContentType="application/xml"/>',
-    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
-    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
-    concat(overrides),
-    "</Types>",
-  }))
-  write("_rels/.rels", ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="%s/officeDocument" Target="xl/workbook.xml"/></Relationships>'):format(rel_ns))
-  -- Formulas are written without cached results, so ask the app to calculate on open.
-  write("xl/workbook.xml", ('<workbook %s xmlns:r="%s"><sheets>%s</sheets><calcPr fullCalcOnLoad="1"/></workbook>'):format(ns, rel_ns, concat(entries)))
-  write("xl/_rels/workbook.xml.rels", ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>'):format(concat(rels)))
-  write("xl/styles.xml", ("<styleSheet %s><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"):format(ns))
-
-  vim.fn.delete(out)
-  local r = vim.system({ "zip", "-q", "-X", "-r", out, "[Content_Types].xml", "_rels", "xl" }, { cwd = dir }):wait()
+    return true
+  end)
   vim.fn.delete(dir, "rf")
-  if r.code ~= 0 then
-    return nil, "zip failed: " .. (r.stderr or "")
+  if not ok then
+    return nil, tostring(res)
   end
-  return true
+  return res, err
 end
 
 return M

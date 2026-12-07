@@ -452,8 +452,12 @@ local function layout(buf)
   text.src, text.headings = fill_buffer(buf, text.lines, width, text.reflow)
   local function find(p)
     local srcs = text.src
-    local lo, hi = 1, #srcs
+    local n = #srcs
     local target = p.src
+    if n == 0 or not target then
+      return 1
+    end
+    local lo, hi = 1, n
     while lo < hi do
       local mid = math_floor((lo + hi) * 0.5)
       if srcs[mid] < target then
@@ -683,7 +687,7 @@ end
 --- Hides the markup of the Markdown in `buf` and draws its tables.
 function M.decorate(buf)
   local edit = edits[buf]
-  if not edit then
+  if not edit or not vim.api.nvim_buf_is_loaded(buf) then
     return
   end
   local ns = M.ns
@@ -696,6 +700,7 @@ function M.decorate(buf)
     local win = wins[i]
     if win_get_buf(win) == buf and vim.wo[win].diff then
       -- A comparison has to show every change, also to what would be hidden.
+      edit.width = text_width(buf)
       return
     end
   end
@@ -766,7 +771,7 @@ function M.decorate(buf)
       if t ~= "" and not (s + #t - 1 == e and str_find(line, t, s, true) == s) then
         conceal(lnum, s, e, t)
       end
-      if tok.label then
+      if tok.label and lnum ~= match then
         label_virt[1][1] = tok.label
         set_extmark(buf, ns, row, s - 1, label_opts)
       end
@@ -795,7 +800,7 @@ function M.decorate(buf)
     if not toks then
       return
     end
-    local ascii = not str_find(text, "[\128-\255]")
+    local ascii = not str_find(text, "[\t\128-\255]")
     if ascii then
       for i = 1, #toks do
         if str_find(toks[i].text, "[\128-\255]") then
@@ -986,9 +991,17 @@ function M.decorate(buf)
       local line, separator = lines[lnum], r == 2
       local pipes = pipes_map[r]
       local npipes = #pipes
+      local left_outer = lead_spaces(line) + 1
+      local right_outer = #line
+      while right_outer > 0 and str_byte(line, right_outer) == 32 do
+        right_outer = right_outer - 1
+      end
       for i = 1, npipes do
         local pos = pipes[i]
-        local char = not separator and "│" or i == 1 and "├" or i == npipes and "┤" or "┼"
+        local char = not separator and "│"
+          or (i == 1 and pos == left_outer) and "├"
+          or (i == npipes and pos == right_outer) and "┤"
+          or "┼"
         conceal(lnum, pos, pos, char, BORDER)
       end
       local row_cells = cells[r]
@@ -1171,13 +1184,9 @@ function M.decorate(buf)
 
   local lnum, in_list, callout = 1, false, nil
   -- Front matter isn't Markdown.
-  if lines[1] == "---" then
-    for l = 2, nlines do
-      if lines[l] == "---" or lines[l] == "..." then
-        lnum = l + 1
-        break
-      end
-    end
+  local fm_end = markdown.front_matter_end(lines)
+  if fm_end then
+    lnum = fm_end + 1
   end
   while lnum <= nlines do
     local line = lines[lnum]
@@ -1213,10 +1222,10 @@ function M.decorate(buf)
           end
           lnum = pipe_end
         elseif lead <= 3 and (first == 45 or first == 42 or first == 95) and is_rule_line(line, lead, first) then
-          for pos = 1, llen do
-            conceal(lnum, pos, pos, "─", BORDER)
+          conceal(lnum, 1, llen)
+          if lnum ~= match then
+            fill(lnum, llen, avail, "─")
           end
-          fill(lnum, llen, avail - llen, "─")
         elseif (first == 60 or first == 9) and can_replace and only_tags(line) and not (lines[lnum + 1] or ""):match("^%s*[|+]") then
           if lnum ~= match then
             conceal_line_opts.end_row = lnum - 1
@@ -1254,8 +1263,13 @@ function M.decorate(buf)
                   conceal(lnum, at + 1 + k, at + 1 + k, str_sub(kind, k, k):lower(), callout)
                 end
                 conceal(lnum, at + 2 + #kind, at + 2 + #kind)
+                local title_from = at + 3 + #kind
                 if fold and fold ~= "" then
-                  conceal(lnum, at + 3 + #kind, at + 3 + #kind)
+                  conceal(lnum, title_from, title_from)
+                  title_from = title_from + 1
+                end
+                if title_from <= llen then
+                  inline(lnum, line, title_from, llen)
                 end
                 lnum = lnum + 1
                 goto continue
@@ -1404,7 +1418,7 @@ function M.edit(buf, file)
       typed = typed + 1
       local now = typed
       vim.defer_fn(function()
-        if now == typed and vim.api.nvim_buf_is_valid(buf) then
+        if now == typed and vim.api.nvim_buf_is_loaded(buf) then
           M.decorate(buf)
         end
       end, 200)
@@ -1494,7 +1508,7 @@ function M.stop(buf)
   stop(buf, false)
 end
 
-vim.api.nvim_create_autocmd("BufWipeout", {
+vim.api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
   group = group,
   callback = function(ev)
     texts[ev.buf], edits[ev.buf], has_marks[ev.buf] = nil, nil, nil

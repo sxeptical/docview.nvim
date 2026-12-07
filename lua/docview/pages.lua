@@ -172,6 +172,8 @@ end
 -- Cache folders with a conversion queued or running for a picker preview, which have no
 -- M.state entry yet: `dir -> how many conversions`. Cleanup must leave them too.
 local preparing = {}
+-- LibreOffice cannot run twice on one profile, so conversions wait their turn.
+local office_queue, office_busy, office_current = {}, false, nil
 
 --- Whether a cache folder is being shown right now (so cleanup must leave it alone).
 function M.in_use(dir)
@@ -180,7 +182,15 @@ function M.in_use(dir)
       return true
     end
   end
-  return preparing[dir] ~= nil
+  if preparing[dir] ~= nil or office_current == dir then
+    return true
+  end
+  for _, job in ipairs(office_queue) do
+    if job.dir == dir then
+      return true
+    end
+  end
+  return false
 end
 
 -- One folder per version of a document: "<path hash>-<version hash>", so the versions of
@@ -214,15 +224,13 @@ local function cache_dir(path)
   return dir
 end
 
--- LibreOffice cannot run twice on one profile, so conversions wait their turn.
-local office_queue, office_busy = {}, false
-
 local function next_conversion()
   if office_busy or #office_queue == 0 then
     return
   end
   office_busy = true
   local job = table.remove(office_queue, 1)
+  office_current = job.dir
   -- A private profile lets this run while the LibreOffice app is open.
   -- Kept out of the cache so clearing it doesn't make LibreOffice set itself up again.
   local profile = vim.uri_from_fname(vim.fn.stdpath("data") .. "/docview/libreoffice-profile")
@@ -239,13 +247,18 @@ local function next_conversion()
       end
       -- Free the queue before reporting, so an error in the callback can't block it.
       office_busy = false
+      office_current = nil
       vim.schedule(next_conversion)
       if timed_out then
         vim.fn.delete(produced)
         job.cb(nil, ("LibreOffice timed out after %d s converting the file"):format(math.floor(timeout() / 1000)))
       elseif exists(produced) then
-        vim.uv.fs_rename(produced, job.out)
-        job.cb(job.out)
+        local renamed, rerr = vim.uv.fs_rename(produced, job.out)
+        if renamed then
+          job.cb(job.out)
+        else
+          job.cb(nil, "could not save converted PDF: " .. tostring(rerr))
+        end
       else
         -- Keep the actual error: drop font-cache and Java warnings, and a crash's stack trace.
         local lines = vim.tbl_filter(function(l)
@@ -283,12 +296,12 @@ local function to_pdf(st, cb, preview)
       end
     end
   end
-  table.insert(office_queue, { source = st.source, dir = st.dir, out = out, cb = cb, preview = preview })
+  table.insert(office_queue, { source = st.source, dir = st.dir, out = out, cb = cb, preview = preview, st = st })
   next_conversion()
 end
 
 local function ps_string(s)
-  return "(" .. s:gsub("[\\()]", "\\%0") .. ")"
+  return "(" .. s:gsub("[\\()]", "\\%0"):gsub("\r", "\\r"):gsub("\n", "\\n") .. ")"
 end
 
 -- The number of pages, from pdfinfo (poppler) when installed, else from Ghostscript. The
@@ -793,6 +806,7 @@ function M.show(buf, path, on_fail, page)
       return
     end
     if not pdf then
+      M.stop(buf)
       return on_fail(err)
     end
     st.pdf = pdf
@@ -801,6 +815,7 @@ function M.show(buf, path, on_fail, page)
         return
       end
       if not count or count < 1 then
+        M.stop(buf)
         return on_fail("Ghostscript could not read the PDF")
       end
       st.count = count
@@ -933,6 +948,11 @@ function M.stop(buf)
     return
   end
   st.closed = true
+  for i = #office_queue, 1, -1 do
+    if office_queue[i].st == st then
+      table.remove(office_queue, i)
+    end
+  end
   for obj in pairs(st.jobs or {}) do
     pcall(obj.kill, obj, "sigterm")
   end

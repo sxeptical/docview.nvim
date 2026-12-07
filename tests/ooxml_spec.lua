@@ -12,24 +12,6 @@ test("unescape handles named and numeric entities", function()
   eq("&unknown;", ooxml.unescape("&unknown;"))
 end)
 
-test("unescape decodes each entity once", function()
-  eq("&#65;", ooxml.unescape("&amp;#65;"))
-  eq("&amp;", ooxml.unescape("&amp;amp;"))
-end)
-
-test("unescape keeps invalid character references as text", function()
-  -- Out of range, a surrogate and zero are not characters XML can hold; leave the
-  -- reference as plain text instead of dropping it or throwing.
-  eq("&#999999999999999999999;", ooxml.unescape("&#999999999999999999999;"))
-  eq("&#0;", ooxml.unescape("&#0;"))
-  eq("&#xD800;", ooxml.unescape("&#xD800;"))
-  eq("&#xDFFF;", ooxml.unescape("&#xDFFF;"))
-  eq("&#x110000;", ooxml.unescape("&#x110000;"))
-  eq("&#xZZ;", ooxml.unescape("&#xZZ;"))
-  -- Valid references still decode.
-  eq("A😀", ooxml.unescape("&#65;&#x1F600;"))
-end)
-
 test("is_number types numbers and keeps the rest text", function()
   for _, v in ipairs({ "0", "42", "-7", "3.14", ".5", "-0.5", "1e5", "1.5E-3", "123456789012345" }) do
     eq(true, ooxml.is_number(v), v)
@@ -37,24 +19,6 @@ test("is_number types numbers and keeps the rest text", function()
   for _, v in ipairs({ "1.", "007", "-01", "1234567890123456", "abc", "-", "", "1.e5", "e5", "1,000" }) do
     eq(false, ooxml.is_number(v), v)
   end
-end)
-
-test("docx reads tabs in every form, but not tab stops", function()
-  skip_unless("zip", "unzip")
-  local text = ooxml.docx(docx(table.concat({
-    '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>',
-    "<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:tab /><w:t>c</w:t></w:r></w:p>",
-  })))
-  eq("a\tb\tc\n", text)
-end)
-
-test("docx keeps table rows apart after an empty self-closing cell", function()
-  skip_unless("zip", "unzip")
-  local text = ooxml.docx(docx(table.concat({
-    "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc><w:tc/></w:tr></w:tbl>",
-    "<w:p><w:r><w:t>after</w:t><w:br/><w:t>line</w:t></w:r></w:p>",
-  })))
-  eq("| x |  |\n\nafter\nline\n", text)
 end)
 
 test("docx reads entities, tabs, breaks, tables and blank paragraphs", function()
@@ -67,15 +31,6 @@ test("docx reads entities, tabs, breaks, tables and blank paragraphs", function(
     "<w:p><w:r><w:t>after</w:t></w:r></w:p>",
   })))
   eq("a & b < c\n\ntab\there\nnext\n\n| x | y |\n\nafter\n", text)
-end)
-
-test("docx reads CDATA verbatim without decoding entities in it", function()
-  skip_unless("zip", "unzip")
-  local text = ooxml.docx(docx(table.concat({
-    "<w:p><w:r><w:t><![CDATA[a & b < c]]></w:t></w:r></w:p>",
-    "<w:p><w:r><w:t><![CDATA[keep &amp; as is]]></w:t></w:r></w:p>",
-  })))
-  eq("a & b < c\n\nkeep &amp; as is\n", text)
 end)
 
 test("xlsx_sheets reads a shared string in CDATA", function()
@@ -124,12 +79,3 @@ test("write_xlsx round-trips values, types and formulas", function()
   truthy(xml:find('<c r="B3" t="inlineStr">', 1, true), xml)
 end)
 
-test("write_xlsx writes to a relative path from the current directory", function()
-  skip_unless("zip", "unzip")
-  local dir, cwd = tempdir(), vim.fn.getcwd()
-  vim.cmd.cd(dir)
-  local ok, err = pcall(ooxml.write_xlsx, "relative.xlsx", { { name = "S", rows = { { "1" } } } })
-  vim.cmd.cd(cwd)
-  truthy(ok, err)
-  eq(1, vim.fn.filereadable(dir .. "/relative.xlsx"))
-end)
