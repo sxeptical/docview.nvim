@@ -6,6 +6,22 @@
 -- Each page is laid over as many blank buffer lines as it is tall, so it scrolls line by line.
 local M = {}
 
+local floor = math.floor
+local ceil = math.ceil
+local max = math.max
+local min = math.min
+local huge = math.huge
+local rep = string.rep
+local byte = string.byte
+local find = string.find
+
+local ok_tnew, table_new = pcall(require, "table.new")
+if not ok_tnew then
+  table_new = function()
+    return {}
+  end
+end
+
 ---@class docview.PageState
 ---@field source string
 ---@field dir string cache directory
@@ -52,17 +68,26 @@ end
 --- Linux packages), the packages from libreoffice.org (/opt/libreofficeX.Y, which only
 --- put a versioned `libreofficeX.Y` on PATH; the newest wins), or the macOS app.
 function M.soffice()
-  local candidates = { "soffice", "libreoffice" }
+  if vim.fn.executable("soffice") == 1 then
+    return "soffice"
+  end
+  if vim.fn.executable("libreoffice") == 1 then
+    return "libreoffice"
+  end
   local opt = vim.fn.glob("/opt/libreoffice*/program/soffice", false, true)
-  table.sort(opt, function(a, b)
-    return version_of(a) > version_of(b)
-  end)
-  vim.list_extend(candidates, opt)
-  candidates[#candidates + 1] = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
-  for _, bin in ipairs(candidates) do
+  if #opt > 1 then
+    table.sort(opt, function(a, b)
+      return version_of(a) > version_of(b)
+    end)
+  end
+  for _, bin in ipairs(opt) do
     if vim.fn.executable(bin) == 1 then
       return bin
     end
+  end
+  local mac = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+  if vim.fn.executable(mac) == 1 then
+    return mac
   end
 end
 local soffice = M.soffice
@@ -76,14 +101,15 @@ function M.available(path)
   if not Snacks.image.supports_terminal() or not Snacks.image.terminal.env().placeholders then
     return false, "this terminal cannot show images (needs kitty, Ghostty or WezTerm)"
   end
-  if vim.fn.fnamemodify(path, ":e"):lower() == "epub" then
+  local ext = vim.fn.fnamemodify(path, ":e"):lower()
+  if ext == "epub" then
     -- E-books reflow to the screen and have no fixed pages; LibreOffice can't open them.
     return false, "EPUB books have no fixed pages"
   end
   if vim.fn.executable("gs") == 0 then
     return false, "Ghostscript is not installed (" .. require("docview.install").hint("ghostscript") .. ")"
   end
-  if vim.fn.fnamemodify(path, ":e"):lower() ~= "pdf" and not soffice() then
+  if ext ~= "pdf" and not soffice() then
     return false, "LibreOffice is not installed (" .. require("docview.install").hint("libreoffice") .. ")"
   end
   return true
@@ -131,12 +157,12 @@ local function snacks_dpi(png)
   end
   local head = fd:read(512) or ""
   fd:close()
-  local at = head:find("pHYs", 1, true)
+  local at = find(head, "pHYs", 1, true)
   if not at or at + 12 > #head then
     return 72
   end
-  local x = head:byte(at + 4) * 16777216 + head:byte(at + 5) * 65536 + head:byte(at + 6) * 256 + head:byte(at + 7)
-  local unit = head:byte(at + 12)
+  local x = byte(head, at + 4) * 16777216 + byte(head, at + 5) * 65536 + byte(head, at + 6) * 256 + byte(head, at + 7)
+  local unit = byte(head, at + 12)
   if unit ~= 1 or x == 0 then
     return 72
   end
@@ -403,59 +429,70 @@ function M.sync(buf)
   if not st or st.closed or not win or not st.count then
     return
   end
-  local dirty = st.dirty_from or math.huge
+  local dirty = st.dirty_from or huge
   st.dirty_from = nil
   local top, bot = vim.fn.line("w0", win), vim.fn.line("w$", win)
   local margin = vim.api.nvim_win_get_height(win)
+  local min_line, max_line = top - margin, bot + margin
+  local base_dpi = config().dpi
   for i, p in pairs(st.placed) do
     if not st.layout[i] then
       release(p)
       st.placed[i], st.placed_at[i] = nil, nil
     end
   end
-  for i, l in pairs(st.layout) do
-    local near = l.last >= top - margin and l.first <= bot + margin
-    if near then
-      local png = page_png(st, i)
-      if l.dpi > config().dpi then
-        if exists(page_png(st, i, l.dpi)) then
-          png = page_png(st, i, l.dpi)
-        elseif not st.sharpening[i .. "@" .. l.dpi] then
-          -- Show the page now and swap in a sharper render once it is ready.
-          st.sharpening[i .. "@" .. l.dpi] = true
-          render_range(st, i, i, function()
-            local current = st.layout[i]
-            if not st.closed and current and current.dpi == l.dpi and exists(page_png(st, i, l.dpi)) then
-              M.sync(buf)
+  for i = 1, st.count do
+    local l = st.layout[i]
+    if l then
+      local near = l.last >= min_line and l.first <= max_line
+      if near then
+        local png = page_png(st, i, base_dpi)
+        if l.dpi > base_dpi then
+          local sharp_png = page_png(st, i, l.dpi)
+          if exists(sharp_png) then
+            png = sharp_png
+          else
+            local sharp_key = i .. "@" .. l.dpi
+            if not st.sharpening[sharp_key] then
+              -- Show the page now and swap in a sharper render once it is ready.
+              st.sharpening[sharp_key] = true
+              render_range(st, i, i, function()
+                local current = st.layout[i]
+                if not st.closed and current and current.dpi == l.dpi and exists(sharp_png) then
+                  M.sync(buf)
+                end
+              end, l.dpi)
             end
-          end, l.dpi)
+          end
         end
+        local p = st.placed[i]
+        if p and p.img.src ~= png then
+          release(p)
+          st.placed[i], p = nil, nil
+        end
+        if not p or not same_layout(st.placed_at[i], l) or l.last >= dirty then
+          local opts = {
+            pos = { l.first, l.offset },
+            range = { l.first, l.offset, l.last, l.offset },
+            inline = true,
+            conceal = true,
+            width = l.width,
+            height = l.last - l.first + 1,
+            type = "image",
+          }
+          if not p then
+            st.placed[i] = place(buf, png, opts)
+          else
+            p.opts = vim.tbl_extend("force", p.opts, opts)
+            p._state = nil
+            p:update()
+          end
+          st.placed_at[i] = { first = l.first, last = l.last, width = l.width, offset = l.offset }
+        end
+      elseif st.placed[i] then
+        release(st.placed[i])
+        st.placed[i], st.placed_at[i] = nil, nil
       end
-      local p = st.placed[i]
-      if p and p.img.src ~= png then
-        release(p)
-        st.placed[i], p = nil, nil
-      end
-      local opts = {
-        pos = { l.first, l.offset },
-        range = { l.first, l.offset, l.last, l.offset },
-        inline = true,
-        conceal = true,
-        width = l.width,
-        height = l.last - l.first + 1,
-        type = "image",
-      }
-      if not p then
-        st.placed[i] = place(buf, png, opts)
-      elseif not same_layout(st.placed_at[i], l) or l.last >= dirty then
-        p.opts = vim.tbl_extend("force", p.opts, opts)
-        p._state = nil
-        p:update()
-      end
-      st.placed_at[i] = vim.deepcopy(l)
-    elseif st.placed[i] then
-      release(st.placed[i])
-      st.placed[i], st.placed_at[i] = nil, nil
     end
   end
 end
@@ -465,18 +502,25 @@ local function current_position(buf, st)
   if not win then
     return
   end
+  local count = st.count or 0
+  local layout = st.layout
   local function locate(lnum)
     local best
-    for i, l in pairs(st.layout) do
-      if l.header <= lnum and (not best or l.header > st.layout[best].header) then
-        best = i
+    for i = 1, count do
+      local l = layout[i]
+      if l then
+        if l.header <= lnum then
+          best = i
+        else
+          break
+        end
       end
     end
     if not best then
       return { page = 1, frac = 0 }
     end
-    local l = st.layout[best]
-    return { page = best, frac = (lnum - l.header) / math.max(1, l.last - l.header + 1) }
+    local l = layout[best]
+    return { page = best, frac = (lnum - l.header) / max(1, l.last - l.header + 1) }
   end
   return { cursor = locate(vim.fn.line(".", win)), top = locate(vim.fn.line("w0", win)) }
 end
@@ -513,69 +557,111 @@ function M.draw(buf)
   st.layout = {}
 
   local lines, headers = {}, {}
+  local ln = 0
   if not st.count then
-    lines = { "  " .. (st.status or "Rendering pages…") }
+    lines[1] = "  " .. (st.status or "Rendering pages…")
+    ln = 1
   else
     local info = win and vim.fn.getwininfo(win)[1]
     -- At least one column, even in a split narrower than the sign and number columns.
-    local avail = math.max(1, info and (info.width - info.textoff - 1) or vim.o.columns)
+    local avail = max(1, info and (info.width - info.textoff - 1) or vim.o.columns)
     local Snacks = snacks()
     local cells = Snacks.image.terminal.size()
+    local cfg = config()
+    local base_dpi = cfg.dpi
     -- Zoom scales the fitted width; pages can't grow past the window (no horizontal scroll).
-    local fit = math.max(1, math.min(avail, config().max_width))
-    st.zoom = math.min(st.zoom, avail / fit)
-    local width = math.max(20, math.min(avail, math.floor(fit * st.zoom)))
-    for i = 1, st.count do
-      local png = page_png(st, i)
-      local w, h, dpi = width, nil, config().dpi
+    local fit = max(1, min(avail, cfg.max_width))
+    st.zoom = min(st.zoom, avail / fit)
+    local width = max(20, min(avail, floor(fit * st.zoom)))
+    local count = st.count
+    local dims = st.dims
+    if not dims then
+      dims = {}
+      st.dims = dims
+    end
+    headers = table_new(count, 0)
+    -- Header width is constant except for the page number's digit count.
+    local base_title_w = vim.fn.strdisplaywidth(header_fmt:format(0, count)) - 1
+    local scale_factor = 96 * cells.scale / cells.cell_width
+    local aspect_factor = cells.cell_width / cells.cell_height
+    local last_offset, last_pad = -1, ""
+    local last_tpad_n, last_tpad = -1, ""
+    for i = 1, count do
+      local w, h, dpi = width, nil, base_dpi
       -- A damaged image has no usable size; it stays a placeholder instead.
-      local ok, dim = false, nil
-      if st.rendered[i] then
-        ok, dim = pcall(Snacks.image.util.dim, png)
-        ok = ok and type(dim) == "table" and (dim.width or 0) > 0 and (dim.height or 0) > 0
+      local meta = dims[i]
+      if meta == nil and st.rendered[i] then
+        local png = page_png(st, i, base_dpi)
+        local ok, dim = pcall(Snacks.image.util.dim, png)
+        if ok and type(dim) == "table" and (dim.width or 0) > 0 and (dim.height or 0) > 0 then
+          meta = { width = dim.width, height = dim.height, dpi = snacks_dpi(png) }
+        else
+          meta = false
+        end
+        dims[i] = meta
       end
-      if ok then
+      if meta then
         -- Never wider than snacks' idea of the image's natural size, or it would draw it smaller.
-        local natural = math.floor(dim.width / snacks_dpi(png) * 96 * cells.scale / cells.cell_width)
-        w = math.max(1, math.min(w, natural))
-        h = math.max(1, math.ceil(w * dim.height / dim.width * cells.cell_width / cells.cell_height))
+        local natural = floor(meta.width / meta.dpi * scale_factor)
+        w = max(1, min(w, natural))
+        h = max(1, ceil(w * meta.height / meta.width * aspect_factor))
         -- Resolution that gives about one image pixel per screen pixel at this width.
-        local needed = w * cells.cell_width / (dim.width / config().dpi)
+        local needed = w * cells.cell_width / (meta.width / base_dpi)
         if needed > dpi * 1.15 then
           -- Capped: a page at 480 DPI already takes ~85 MB of the terminal's image memory.
-          dpi = math.min(480, math.ceil(needed / 60) * 60)
+          dpi = min(480, ceil(needed / 60) * 60)
         end
       end
-      local offset = math.max(0, math.floor((avail - w) / 2))
-      local pad = string.rep(" ", offset)
-      local title = header_fmt:format(i, st.count)
-      local header = #lines + 1
+      local offset = max(0, floor((avail - w) / 2))
+      local pad
+      if offset == last_offset then
+        pad = last_pad
+      else
+        pad = rep(" ", offset)
+        last_offset, last_pad = offset, pad
+      end
+      local title = header_fmt:format(i, count)
+      local digits = i < 10 and 1 or (i < 100 and 2 or (i < 1000 and 3 or #tostring(i)))
+      local tpad_n = max(0, floor((avail - (base_title_w + digits)) / 2))
+      local tpad
+      if tpad_n == last_tpad_n then
+        tpad = last_tpad
+      else
+        tpad = rep(" ", tpad_n)
+        last_tpad_n, last_tpad = tpad_n, tpad
+      end
+      ln = ln + 1
+      local header = ln
       headers[i] = header
-      lines[#lines + 1] = string.rep(" ", math.max(0, math.floor((avail - vim.fn.strdisplaywidth(title)) / 2))) .. title
+      lines[ln] = tpad .. title
       if h then
         for _ = 1, h do
-          lines[#lines + 1] = pad
+          ln = ln + 1
+          lines[ln] = pad
         end
         st.layout[i] = { header = header, first = header + 1, last = header + h, width = w, offset = offset, dpi = dpi }
       else
-        lines[#lines + 1] = pad .. (st.rendered[i] and "(this page could not be shown)" or "rendering…")
+        ln = ln + 1
+        lines[ln] = pad .. (st.rendered[i] and "(this page could not be shown)" or "rendering…")
       end
-      lines[#lines + 1] = ""
+      ln = ln + 1
+      lines[ln] = ""
     end
   end
 
   -- Only replace from the first changed line, so pages above keep their place untouched.
   local old = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local old_n = #old
   local from = 1
-  while from <= #lines and from <= #old and lines[from] == old[from] do
+  while from <= ln and from <= old_n and lines[from] == old[from] do
     from = from + 1
   end
-  if from <= #lines or #old > #lines then
+  if from <= ln or old_n > ln then
     vim.bo[buf].modifiable = true
-    vim.api.nvim_buf_set_lines(buf, from - 1, -1, false, vim.list_slice(lines, from))
+    vim.api.nvim_buf_set_lines(buf, from - 1, -1, false, from == 1 and lines or vim.list_slice(lines, from, ln))
     vim.bo[buf].modifiable = false
     vim.bo[buf].modified = false
-    st.dirty_from = math.min(st.dirty_from or math.huge, from)
+    st.dirty_from = min(st.dirty_from or huge, from)
   end
   require("docview.winopts").claim(buf, plain_window)
   if st.target_page and st.count then
@@ -618,11 +704,16 @@ end
 
 local function render_all(buf, st)
   -- From the page shown first on, then the ones above it.
+  local cfg = config()
+  local base_dpi = cfg.dpi
+  local chunk_size = cfg.chunk_size
+  local max_jobs = max(1, cfg.jobs)
+  local target = st.target_page or 1
   local todo, above = {}, {}
   for i = 1, st.count do
-    if exists(page_png(st, i)) then
+    if exists(page_png(st, i, base_dpi)) then
       st.rendered[i] = true
-    elseif i < (st.target_page or 1) then
+    elseif i < target then
       above[#above + 1] = i
     else
       todo[#todo + 1] = i
@@ -633,7 +724,7 @@ local function render_all(buf, st)
   -- possible; the rest are batched. Jobs run on several Ghostscript processes at once.
   local jobs, k = {}, 1
   while k <= #todo do
-    local size = #jobs < 2 and 1 or config().chunk_size
+    local size = #jobs < 2 and 1 or chunk_size
     local first, last = todo[k], todo[k]
     while k < #todo and todo[k + 1] == last + 1 and last - first + 1 < size do
       k = k + 1
@@ -646,7 +737,7 @@ local function render_all(buf, st)
   M.draw(buf)
   local next_job, running = 1, 0
   local function start()
-    while not st.closed and running < math.max(1, config().jobs) and next_job <= #jobs do
+    while not st.closed and running < max_jobs and next_job <= #jobs do
       local job = jobs[next_job]
       next_job, running = next_job + 1, running + 1
       render_range(st, job[1], job[2], function(ok, err)
@@ -659,11 +750,11 @@ local function render_all(buf, st)
           vim.notify("docview: Ghostscript failed: " .. err, vim.log.levels.WARN)
         end
         for i = job[1], job[2] do
-          st.rendered[i] = exists(page_png(st, i))
+          st.rendered[i] = exists(page_png(st, i, base_dpi))
         end
         request_draw(buf, st)
         start()
-      end)
+      end, base_dpi)
     end
   end
   start()
@@ -681,6 +772,7 @@ function M.show(buf, path, on_fail, page)
     source = path,
     dir = dir,
     rendered = {},
+    dims = {},
     layout = {},
     placed = {},
     placed_at = {},
