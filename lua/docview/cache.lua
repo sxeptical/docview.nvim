@@ -164,11 +164,11 @@ end
 
 -- While a cleanup runs, the callbacks waiting for it to finish (a second one started meanwhile,
 -- like :DocviewClearCache right after startup, waits for the first instead of racing it).
----@type fun(report: docview.CleanReport)[]|nil
+---@type fun(report: docview.CleanReport?, err?: any)[]|nil
 local waiting
 
---- Cleans up now. `on_done(report)` is called when finished.
----@param on_done? fun(report: docview.CleanReport)
+--- Cleans up now. `on_done(report, err)` is called when finished (`report` is nil on error).
+---@param on_done? fun(report: docview.CleanReport?, err?: any)
 function M.prune(on_done)
   if waiting then
     waiting[#waiting + 1] = on_done

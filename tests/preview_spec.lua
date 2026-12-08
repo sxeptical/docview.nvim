@@ -99,6 +99,70 @@ test("a same-size, same-mtime rewrite is previewed with its new text", function(
   end
 end)
 
+test("page-failure fallback re-stats the document before checking the text cache", function()
+  local dir = tempdir()
+  local file = dir .. "/doc.docx"
+  local function write(text)
+    local fd = assert(io.open(file, "wb"))
+    fd:write(text)
+    fd:close()
+  end
+  write("AAAA\n")
+
+  local old_snacks, old_convert, old_picker = package.loaded["snacks"], docview.convert_async, docview.config.picker
+  local pages = require("docview.pages")
+  local old_available, old_prepare, old_show = pages.available, pages.prepare, pages.show
+  package.loaded["snacks"] = {
+    picker = { util = { path = function() return file end } },
+    image = { supports = function() return false end, config = { enabled = false } },
+  }
+  docview.convert_async = function(path, _, cb)
+    local fd = assert(io.open(path, "rb"))
+    local text = fd:read("*a")
+    fd:close()
+    cb(text, { name = "stub", ft = "text" })
+  end
+  local fail_pages
+  pages.available = function() return true end
+  pages.prepare = function(_, cb) cb(true) end
+  pages.show = function(_, _, on_fail) fail_pages = on_fail end
+
+  local shown
+  local ctx = { item = { preview_title = "doc" } }
+  ctx.preview = {
+    item = ctx.item,
+    win = { valid = function() return true end, win = vim.api.nvim_get_current_win() },
+    scratch = function() return vim.api.nvim_get_current_buf() end,
+    reset = function() end,
+    set_title = function() end,
+    set_lines = function(_, lines)
+      shown = lines
+    end,
+    highlight = function() end,
+  }
+  local preview = require("docview.preview")
+  local ok, err = pcall(function()
+    -- Seed the text cache with the initial version.
+    docview.config.picker = { enabled = true, pages = false }
+    eq(true, preview.file(ctx))
+    eq({ "AAAA" }, shown)
+
+    -- Open in page mode, modify the file while rendering, then fail page rendering.
+    docview.config.picker = { enabled = true, pages = true }
+    eq(true, preview.file(ctx))
+    truthy(fail_pages, "pages.show registered a failure fallback")
+    write("BBBB-updated\n")
+    fail_pages()
+    eq({ "BBBB-updated" }, shown)
+  end)
+  pages.available, pages.prepare, pages.show = old_available, old_prepare, old_show
+  docview.convert_async, docview.config.picker = old_convert, old_picker
+  package.loaded["snacks"] = old_snacks
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 local target = "snacks.picker.preview"
 
 local function searchers()

@@ -96,12 +96,12 @@ local function show_text(ctx, path, ext, stat)
   end)
 end
 
-local function show_pages(ctx, path, ext, stat)
+local function show_pages(ctx, path, ext)
   local buf = ctx.preview:scratch()
   ctx.preview:set_title(title(ctx, path))
   require("docview.pages").show(buf, path, function()
     if ctx.preview.item == ctx.item and ctx.preview.win:valid() then
-      show_text(ctx, path, ext, stat)
+      show_text(ctx, path, ext)
     end
   end)
 end
@@ -137,11 +137,11 @@ function M.file(ctx)
     pages.prepare(path, function(ready)
       if ready then
         waiting = false
-        return show_pages(ctx, path, ext, st)
+        return show_pages(ctx, path, ext)
       end
       -- Converted later: only switch if the picker still shows this item.
       if ctx.preview.item == item and ctx.preview.win:valid() then
-        show_pages(ctx, path, ext, st)
+        show_pages(ctx, path, ext)
       end
     end)
     if not waiting then

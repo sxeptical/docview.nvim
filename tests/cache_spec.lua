@@ -120,6 +120,60 @@ test(":DocviewClearCache! also deletes current documents", function()
   truthy(msg:find("cleared", 1, true), msg)
 end)
 
+test(":DocviewClearCache and :DocviewClearCache! handle prune failures", function()
+  if vim.fn.exists(":DocviewClearCache") == 0 then
+    require("docview").config.cache.auto_clean = false
+    vim.cmd.runtime("plugin/docview.lua")
+  end
+  local history = require("docview.history")
+  local old_root = history.root
+  local notify = vim.notify
+
+  local ok, err = pcall(function()
+    vim.fn.delete(cache.root(), "rf")
+    local file = tempdir() .. "/doc.pdf"
+    touch(file)
+    local dir = cache.root() .. "/" .. cache.version_name(file, vim.uv.fs_stat(file))
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ file }, dir .. "/source")
+    history.root = function()
+      error("simulated prune failure")
+    end
+
+    -- Without !: reports the prune failure without erroring on nil report.
+    local messages = {}
+    vim.notify = function(m)
+      messages[#messages + 1] = m
+    end
+    vim.cmd("DocviewClearCache")
+    vim.wait(5000, function()
+      return #messages >= 1
+    end)
+    -- Give any subsequent scheduled callback a turn to run (and fail if broken).
+    vim.wait(50, function() return false end)
+    eq(1, #messages)
+    truthy(messages[1]:find("cache cleanup failed", 1, true), messages[1])
+    eq(1, vim.fn.isdirectory(dir))
+
+    -- With !: reports the prune failure and still clears the cache.
+    messages = {}
+    vim.cmd("DocviewClearCache!")
+    vim.wait(5000, function()
+      return #messages >= 2
+    end)
+    eq(2, #messages)
+    truthy(messages[1]:find("cache cleanup failed", 1, true), messages[1])
+    truthy(messages[2]:find("cleared", 1, true), messages[2])
+    eq(0, vim.fn.isdirectory(dir))
+  end)
+
+  history.root = old_root
+  vim.notify = notify
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 -- A cache folder for `file` as pages.cache_dir() names it, with the file as its source.
 local function doc_dir(file)
   local dir = cache.root() .. "/" .. cache.version_name(file, vim.uv.fs_stat(file))

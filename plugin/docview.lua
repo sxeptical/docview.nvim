@@ -41,11 +41,16 @@ local function clear_cache(bang)
   local cache = require("docview.cache")
   cache.prune(function(pruned)
     if not bang then
-      return vim.notify("docview: " .. cache.describe(pruned))
+      if pruned then
+        vim.notify("docview: " .. cache.describe(pruned))
+      end
+      return
     end
     cache.clear(function(report, kept)
-      for k, v in pairs(pruned) do
-        report[k] = report[k] + v
+      if pruned then
+        for k, v in pairs(pruned) do
+          report[k] = report[k] + v
+        end
       end
       local msg = ("docview: cleared %s (%s)"):format(vim.fn.fnamemodify(cache.root(), ":~"), cache.describe(report))
       if kept > 0 then
