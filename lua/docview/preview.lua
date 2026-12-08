@@ -5,6 +5,11 @@
 -- to PDF, which takes a few seconds the first time, its text is shown instead.
 local M = {}
 
+local api = vim.api
+local uv = vim.uv
+local lower = string.lower
+local match = string.match
+
 -- Text of recently previewed documents, the newest few, so going back to one is instant.
 -- Failures aren't kept: a converter installed meanwhile should get its chance.
 ---@type table<string, {key:string, lines:string[], ft:string, reflow?:boolean}>
@@ -20,8 +25,8 @@ local function remember(path, entry)
   text_cache[path] = entry
 end
 
-local function cache_key(path)
-  local stat = vim.uv.fs_stat(path)
+local function cache_key(path, stat)
+  stat = stat or uv.fs_stat(path)
   if not stat then
     return ""
   end
@@ -31,23 +36,45 @@ local function cache_key(path)
 end
 
 local function title(ctx, path)
-  return ctx.item.preview_title or vim.fn.fnamemodify(path, ":t")
+  return ctx.item.preview_title or match(path, "[^/\\]+$") or path
+end
+
+local function file_ext(path)
+  local base = match(path, "[^/\\]+$") or path
+  local ext = match(base, ".+%.([^.]+)$")
+  return ext and lower(ext) or ""
+end
+
+local ext_ref, ext_len, ext_lookup
+local function is_document_ext(extensions, ext)
+  if ext == "" then
+    return false
+  end
+  if ext_ref ~= extensions or ext_len ~= #extensions then
+    ext_ref = extensions
+    ext_len = #extensions
+    ext_lookup = {}
+    for i = 1, ext_len do
+      ext_lookup[lower(extensions[i])] = true
+    end
+  end
+  return ext_lookup[ext] == true
 end
 
 local function set_text(ctx, path, lines, ft, reflow)
   ctx.preview:reset()
   ctx.preview:set_title(title(ctx, path))
   local style, win = require("docview.style"), ctx.preview.win.win
-  if ft == "markdown" and style.enabled() and win and vim.api.nvim_win_is_valid(win) then
-    return style.preview(vim.api.nvim_win_get_buf(win), lines, reflow)
+  if ft == "markdown" and style.enabled() and win and api.nvim_win_is_valid(win) then
+    return style.preview(api.nvim_win_get_buf(win), lines, reflow)
   end
   ctx.preview:set_lines(lines)
   ctx.preview:highlight({ ft = ft })
 end
 
 -- Converts in the background, so moving through the picker never waits on pandoc.
-local function show_text(ctx, path, ext)
-  local key, hit = cache_key(path), text_cache[path]
+local function show_text(ctx, path, ext, stat)
+  local key, hit = cache_key(path, stat), text_cache[path]
   if hit and hit.key == key then
     return set_text(ctx, path, hit.lines, hit.ft, hit.reflow)
   end
@@ -61,7 +88,7 @@ local function show_text(ctx, path, ext)
     -- Only if the picker still shows this item as text: the pages may have taken over, in
     -- a buffer of their own (so check the one the preview window shows now).
     if ctx.preview.item == item and ctx.preview.win:valid() then
-      local shown = vim.api.nvim_win_get_buf(ctx.preview.win.win)
+      local shown = api.nvim_win_get_buf(ctx.preview.win.win)
       if not require("docview.pages").state[shown] then
         set_text(ctx, path, lines, ft, reflow)
       end
@@ -87,16 +114,20 @@ function M.file(ctx)
     return false
   end
   local item = ctx.item
-  if item.buf and vim.api.nvim_buf_is_loaded(item.buf) then
+  if item.buf and api.nvim_buf_is_loaded(item.buf) then
     return false
   end
   local Snacks = require("snacks")
   local path = Snacks.picker.util.path(item)
-  if not path or vim.fn.isdirectory(path) == 1 or not vim.uv.fs_stat(path) then
+  if not path then
     return false
   end
-  local ext = vim.fn.fnamemodify(path, ":e"):lower()
-  if not vim.tbl_contains(docview.config.extensions, ext) then
+  local ext = file_ext(path)
+  if not is_document_ext(docview.config.extensions, ext) then
+    return false
+  end
+  local st = uv.fs_stat(path)
+  if not st or st.type == "directory" then
     return false
   end
 
@@ -116,12 +147,13 @@ function M.file(ctx)
     if not waiting then
       return true
     end
-  elseif Snacks.image.supports(path) and Snacks.image.config.enabled ~= false then
+  elseif Snacks.image and Snacks.image.supports and Snacks.image.supports(path)
+    and (not Snacks.image.config or Snacks.image.config.enabled ~= false) then
     -- No page view here, but snacks can still draw the first page of a PDF.
     return false
   end
 
-  show_text(ctx, path, ext)
+  show_text(ctx, path, ext, st)
   return true
 end
 
@@ -131,10 +163,17 @@ local markdown_options = { wrap = true, linebreak = true, breakindent = true, co
 local own_options = {}
 
 local function restore_options(win)
-  for name, value in pairs(own_options[win] or {}) do
-    vim.api.nvim_set_option_value(name, value, { scope = "local", win = win })
+  local saved = own_options[win]
+  if not saved then
+    return
   end
   own_options[win] = nil
+  if not api.nvim_win_is_valid(win) then
+    return
+  end
+  for name, value in pairs(saved) do
+    api.nvim_set_option_value(name, value, { scope = "local", win = win })
+  end
 end
 
 -- Styles the preview snacks made of a Markdown file, which keeps its lines: search results
@@ -151,9 +190,11 @@ local function style_markdown(ctx)
   if not require("docview.style").preview_file(buf, match) then
     return
   end
-  own_options[win] = {}
+  own_options[win] = own_options[win] or {}
   for name, value in pairs(markdown_options) do
-    own_options[win][name] = vim.api.nvim_get_option_value(name, { scope = "local", win = win })
+    if own_options[win][name] == nil then
+      own_options[win][name] = vim.api.nvim_get_option_value(name, { scope = "local", win = win })
+    end
     vim.api.nvim_set_option_value(name, value, { scope = "local", win = win })
   end
   if match then
@@ -165,24 +206,24 @@ end
 
 --- Makes snacks' file previewer hand documents to `M.file`, and styles its Markdown files.
 function M.hook()
+  local ok, previewers = pcall(require, "snacks.picker.preview")
+  if not ok or type(previewers) ~= "table" or previewers._docview then
+    return
+  end
   vim.api.nvim_create_autocmd("WinClosed", {
     group = vim.api.nvim_create_augroup("docview.preview", { clear = true }),
     callback = function(ev)
       own_options[tonumber(ev.match)] = nil
     end,
   })
-  local ok, previewers = pcall(require, "snacks.picker.preview")
-  if not ok or type(previewers) ~= "table" or previewers._docview then
-    return
-  end
   local file = previewers.file
   previewers.file = function(ctx)
+    if ctx.win then
+      restore_options(ctx.win)
+    end
     local handled, res = pcall(M.file, ctx)
     if handled and res then
       return
-    end
-    if ctx.win then
-      restore_options(ctx.win)
     end
     local result = file(ctx)
     pcall(style_markdown, ctx)

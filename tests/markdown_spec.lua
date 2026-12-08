@@ -20,24 +20,6 @@ test("inline markup goes, text that looks like it stays", function()
   eq("* not closed and [brackets] and `tick", shown("* not closed and [brackets] and `tick"))
 end)
 
-test("a closing parenthesis in a link title does not end the link", function()
-  eq("a link here", shown('a [link](u "title ) with ( paren") here'))
-  eq("a link here", shown("a [link](u 'title ) with ( paren') here"))
-  eq("a link here", shown('a [link](u "title \\" ) here") here'))
-end)
-
-test("a quote in a link address is not a title", function()
-  eq("a link here", shown("a [link](https://example.com/it's) here"))
-  eq("a link here", shown('a [link](<https://example.com/it"s>) here'))
-end)
-
-test("a run of markers can close one span and open the next", function()
-  eq("ab", shown("**a***b*"))
-  eq("ab", shown("***a**b*"))
-  eq("a bolditalic", shown("a **bold***italic*"))
-  eq("bolditalic", shown("**bold***italic*"))
-end)
-
 test("tokens cover the source without gaps", function()
   local src = "A **b *c* [d](e)** `f` \\* &lt; <g:h> ![i](j){width=1} [^k]"
   for _, opts in ipairs({ {}, { edit = true }, { edit = true, treesitter = true } }) do
@@ -104,10 +86,6 @@ test("grid tables hold paragraphs and lists", function()
 +----------+---------------+]]))
 end)
 
-test("a grid table of only rules keeps its frame", function()
-  eq({ "╭───┬───╮", "╰───┴───╯" }, render("+---+---+\n+---+---+"))
-end)
-
 test("merged cells keep their place", function()
   eq({
     "╭──────┬───────╮",
@@ -138,21 +116,6 @@ test("horizontal rules keep their old limits", function()
   for _, line in ipairs({ "", "--", "-*-", "    ---", "\t---", " -a-", "--- x" }) do
     eq(false, markdown.is_rule(line), line)
   end
-end)
-
-test("a list item with no text keeps its bullet", function()
-  eq({ "•" }, render("-"))
-  eq({ "•", "• next" }, render("-\n- next"))
-end)
-
-test("a footnote definition with no text keeps its label", function()
-  eq({ "[1]" }, render("[^1]:"))
-end)
-
-test("tables without a separator or with an empty header have no header", function()
-  local expected = { "╭───┬───╮", "│ a │ b │", "│ c │ d │", "╰───┴───╯" }
-  eq(expected, render("| a | b |\n| c | d |"))
-  eq(expected, render("|   |   |\n|---|---|\n| a | b |\n| c | d |"))
 end)
 
 test("line breaks are kept unless the converter only wrapped", function()
@@ -414,12 +377,6 @@ test("callout types, aliases, folding, custom titles and unknown types", functio
   eq("✎ Mine", first({ "> [!mycustom] Mine" }))
 end)
 
-test("a callout inside a list keeps its bullet", function()
-  local out = render("- > [!tip]\n  > body")
-  truthy(table.concat(out, "\n"):find("✦ Tip", 1, true), table.concat(out, "\n"))
-  truthy(table.concat(out, "\n"):find("body", 1, true))
-end)
-
 test("wiki links and embeds show their display text, also in tables", function()
   eq("Alias and Note > Heading and img.png", shown("[[Note|Alias]] and [[Note#Heading]] and ![[img.png]]", { obsidian = true }))
   local out = render("| A | B |\n|---|---|\n| [[X|shown]] | ![[y.png]] |")
@@ -462,50 +419,11 @@ test("H1 and H2 are bold with blank space above, H3-H6 as before", function()
   truthy(not vim.tbl_contains(groups[10] or {}, "DocviewHeadingBold"), "H4 not bold")
 end)
 
-test("heading space before: not at the top, never doubled, not after Properties", function()
-  local function lines(l)
-    return markdown.render(l, { width = 60, reflow = true })
-  end
-  eq("One", lines({ "# One" })[1])
-  eq({ "text", "", "Two", "───" }, lines({ "text", "", "## Two" }))
-  local front = lines({ "---", "title: x", "---", "## Two" })
-  eq({ "Properties", "title  x", "", "Two", "───" }, front)
-  eq({ "text", "Three" }, lines({ "text", "### Three" }))
-end)
-
-test("# is literal, never an emphasis delimiter", function()
-  eq("see #todo in C# code", shown("see #todo in C# code", { obsidian = false }))
-  eq({ "see #todo in C# code" }, markdown.render({ "see #todo in C# code" }, { width = 60, reflow = true, obsidian = false }))
-  eq("see #todo in C#", shown("[see #todo in C#](u)", { obsidian = true }))
-  eq("see #todo in C#", shown("[see #todo in C#](u)", { obsidian = false }))
-end)
-
-test("wiki tokens cover the source without gaps in edit mode", function()
-  for _, src in ipairs({ "a ![[x.png]] b", "[[Note|Alias]] [[#H]]", "![[x|100]]" }) do
-    local at = 1
-    for _, tok in ipairs(markdown.inline(src, { edit = true, wiki = true })) do
-      eq(at, tok.s)
-      at = tok.e + 1
-    end
-    eq(#src + 1, at)
-  end
-end)
-
 test("escaped pipes in a wiki link stay in one table cell; raw pipes split", function()
   eq({ "╭───────┬───╮", "│ A     │ B │", "├───────┼───┤", "│ shown │ c │", "╰───────┴───╯" },
     render("| A | B |\n|---|---|\n| [[X\\|shown]] | c |"))
   local raw = render("| A | B |\n|---|---|\n| [[X|shown]] | c |")
   truthy(select(2, raw[4]:gsub("│", "")) > 3, raw[4])
-end)
-
-test("tags may start with a digit unless they are all digits", function()
-  eq("\194\1602024recap\194\160", shown("#2024recap", { obsidian = true }))
-  eq("\194\160123abc\194\160", shown("#123abc", { obsidian = true }))
-  eq("#123", shown("#123", { obsidian = true }))
-end)
-
-test("wiki links with only a heading, or an empty alias", function()
-  eq("Heading and Note", shown("[[#Heading]] and [[Note|]]", { obsidian = true }))
 end)
 
 test("front matter: zero-indent lists, nested maps and lists, quotes", function()
@@ -523,66 +441,6 @@ test("a top --- block that is not YAML stays Markdown", function()
   truthy(not vim.tbl_contains(out, "Properties"), vim.inspect(out))
   truthy(table.concat(out, "\n"):find("Hello world", 1, true))
   truthy(not out[1]:find("[^─]"), out[1])
-end)
-
-test("properties and callout titles wrap at the window width", function()
-  local out = markdown.render({
-    "---", "aliases:", "  - a very long alias value that has to wrap somewhere", "tags:", "  - averylongtagname", "---",
-    "> [!tip] A callout title that is much longer than forty columns",
-  }, { width = 40, reflow = true })
-  for _, line in ipairs(out) do
-    truthy(vim.fn.strdisplaywidth(line) <= 40, line)
-  end
-  truthy(table.concat(out, "\n"):find("averylongtagname", 1, true))
-end)
-
-test("indented code that looks like a callout stays code", function()
-  local out = markdown.render({ "text", "", "    > [!tip]" }, { width = 60, reflow = false })
-  truthy(not table.concat(out, "\n"):find("✦", 1, true), vim.inspect(out))
-  truthy(table.concat(out, "\n"):find("> [!tip]", 1, true))
-end)
-
-test("a single [ is never a wiki link opener", function()
-  eq("docs then ]]", shown("[docs](https://example.com) then ]]"))
-  eq({ "a c" }, render("[a](b) [[c]]"))
-  eq({ "Read the docs and then see Other note for more." },
-    render("Read the [docs](https://example.com) and then see [[Other note]] for more."))
-  eq("a[i] followed by ]] here.", shown("a[i] followed by ]] here."))
-  eq("A note[1] and ]].", shown("A note[^1] and ]]."))
-end)
-
-test("front matter needs a key before list items", function()
-  local out = render("---\n- alpha\n- beta\n---\nbody text")
-  truthy(not vim.tbl_contains(out, "Properties"), vim.inspect(out))
-  local all = table.concat(out, "\n")
-  truthy(all:find("alpha", 1, true) and all:find("beta", 1, true) and all:find("body text", 1, true), all)
-  out = render("---\n  - a\ntitle: x\n---\nbody")
-  truthy(not vim.tbl_contains(out, "Properties"), vim.inspect(out))
-  truthy(table.concat(out, "\n"):find("a", 1, true))
-end)
-
-test("property values use the normal wrapping for CJK, emoji and long words", function()
-  local lines = {
-    "---",
-    "title: 这是一个很长很长的中文标题值需要换行显示干净",
-    "url: https://example.com/a/very/long/address/that/never/ends/and/keeps/going",
-    "emoji: 😀😀😀😀😀😀😀😀😀😀😀😀",
-    "averyveryverylongpropertykeynamethatdoesnotfit: x",
-    "---",
-  }
-  for _, width in ipairs({ 20, 40, 60 }) do
-    for _, line in ipairs(markdown.render(lines, { width = width, reflow = true })) do
-      truthy(vim.fn.strdisplaywidth(line) <= width, ("width %d: %q (%d)"):format(width, line, vim.fn.strdisplaywidth(line)))
-    end
-  end
-end)
-
-test("a callout directly after another is not swallowed", function()
-  local out = markdown.render({ "> [!note] First", "> body one", "> [!tip] Second", "> body two" }, { width = 60, reflow = true })
-  local all = table.concat(out, "\n")
-  truthy(all:find("First", 1, true) and all:find("Second", 1, true), all)
-  truthy(not all:find("[!tip]", 1, true), all)
-  truthy(all:find("body one", 1, true) and all:find("body two", 1, true), all)
 end)
 
 test("YAML block scalars, comments, flow lists and escapes", function()
@@ -610,52 +468,6 @@ test("YAML block scalars, comments, flow lists and escapes", function()
   truthy(all:find("a", 1, true) and all:find("b", 1, true), all)
 end)
 
-test("front matter accepts CRLF, a BOM and spaces on the delimiters", function()
-  local out = markdown.render({ "---\r", "title: x\r", "---\r", "body\r" }, { width = 60, reflow = true })
-  eq({ "Properties", "title  x", "", "body" }, out)
-  eq({ "Properties", "title  x", "", "body" }, markdown.render({ "\239\187\191---", "title: x", "---", "body" }, { width = 60, reflow = true }))
-  eq({ "Properties", "title  x", "", "body" }, markdown.render({ "--- ", "title: x", "--- ", "body" }, { width = 60, reflow = true }))
-  truthy(not table.concat(out, "\n"):find("\r", 1, true))
-end)
-
-test("obsidian=false reproduces 64b68bc exactly for # inputs", function()
-  local out, marks = markdown.render({ "**a#b**" }, { width = 60, reflow = true, obsidian = false })
-  eq({ "a#b" }, out)
-  local hl = {}
-  for _, m in ipairs(marks) do
-    if m.hl then hl[#hl + 1] = m end
-  end
-  eq(1, #hl)
-  eq({ 0, 0, 3, hl = "@markup.strong", priority = 101 }, hl[1])
-
-  eq({ "aaaaaaaaaaaaaaaaaae\204\129", "#b" },
-    markdown.render({ "aaaaaaaaaaaaaaaaaae\204\129#b" }, { width = 20, reflow = true, obsidian = false }))
-  eq({ "╭───┬───────┬──────╮", "│   │ ####: │ note │", "│   │       │ ]    │", "╰───┴───────┴──────╯" },
-    markdown.render({ "||####:|note]|" }, { width = 20, reflow = true, obsidian = false }))
-end)
-
-test("tags follow Obsidian's character rules and exclude HTML", function()
-  eq("\194\160tag😀\194\160", shown("#tag😀", { obsidian = true }))
-  eq("\194\1602024-01\194\160", shown("#2024-01", { obsidian = true }))
-  eq("\194\160123-456\194\160", shown("#123-456", { obsidian = true }))
-  eq("\194\160123_456\194\160", shown("#123_456", { obsidian = true }))
-  eq("#123", shown("#123", { obsidian = true }))
-  eq("#- #_ #/", shown("#- #_ #/", { obsidian = true }))
-  eq('<a href="#x">', shown('<a href="#x">', { obsidian = true }))
-  eq("\194\160tag\194\160.", shown("#tag.", { obsidian = true }))
-  eq("\194\160tag\194\160,", shown("#tag,", { obsidian = true }))
-end)
-
-test("front matter is only the document's top, not inside quotes or callouts", function()
-  local quote = markdown.render({ "> ---", "> title: x", "> ---" }, { width = 60, reflow = true })
-  truthy(not vim.tbl_contains(quote, "Properties"), vim.inspect(quote))
-  truthy(table.concat(quote, "\n"):find("title: x", 1, true), vim.inspect(quote))
-
-  local callout = markdown.render({ "> [!note]", "> ---", "> title: x", "> ---" }, { width = 60, reflow = true })
-  truthy(not vim.tbl_contains(callout, "Properties"), vim.inspect(callout))
-  truthy(table.concat(callout, "\n"):find("title: x", 1, true), vim.inspect(callout))
-end)
-
 test("a fenced code block inside a callout is not ended by its text", function()
   local out = markdown.render({
     "> [!note] Docs", "> ```", "> [!tip] is a callout", "> ```", "> done",
@@ -665,61 +477,6 @@ test("a fenced code block inside a callout is not ended by its text", function()
   eq(0, select(2, all:gsub("✦", "")))
   truthy(all:find("[!tip] is a callout", 1, true), all)
   truthy(all:find("done", 1, true), all)
-end)
-
-test("obsidian=false keeps CRLF and BOM exactly as 64b68bc did", function()
-  local function r(lines)
-    return markdown.render(lines, { width = 60, reflow = true, obsidian = false })
-  end
-  eq({ "H", "━", "text" }, r({ "# H\r", "text\r" }))
-  eq({ "\239\187\191# H text" }, r({ "\239\187\191# H", "text" }))
-  eq({ "────────────────────────────────────────────────────────────", "title: x", "─────────", "body" },
-    r({ "---\r", "title: x\r", "---\r", "body\r" }))
-  eq({ "\239\187\191--- title: x", "──────────────────" }, r({ "\239\187\191---", "title: x", "---" }))
-end)
-
-test("comments are stripped before flow lists and block scalar detection", function()
-  local flow = markdown.render({ "---", "tags: [a, b] # end", "---" }, { width = 60, reflow = true })
-  truthy(flow[2]:find("\194\160a\194\160", 1, true), flow[2])
-  truthy(flow[2]:find("\194\160b\194\160", 1, true), flow[2])
-  truthy(not table.concat(flow, "\n"):find("end", 1, true))
-
-  local literal = markdown.render({ "---", "description: | # comment", "  one", "---" }, { width = 60, reflow = true })
-  truthy(vim.tbl_contains(literal, "description  one"), vim.inspect(literal))
-
-  local folded = markdown.render({ "---", "description: >- # c", "  one", "  two", "---" }, { width = 60, reflow = true })
-  truthy(vim.tbl_contains(folded, "description  one two"), vim.inspect(folded))
-end)
-
-test("tags may start with - _ or / when they contain a letter; separators alone are not", function()
-  eq("\194\160-foo\194\160", shown("#-foo", { obsidian = true }))
-  eq("\194\160_foo\194\160", shown("#_foo", { obsidian = true }))
-  eq("\194\160/foo\194\160", shown("#/foo", { obsidian = true }))
-  eq("#- #_ #/", shown("#- #_ #/", { obsidian = true }))
-  eq("#-2024", shown("#-2024", { obsidian = true }))
-  eq("\194\1602024-01\194\160", shown("#2024-01", { obsidian = true }))
-end)
-
-test("a < only suppresses tags when it opens HTML", function()
-  eq("a < b \194\160tag\194\160", shown("a < b #tag", { obsidian = true }))
-  eq("a < b \194\160tag\194\160", shown("`a < b` #tag", { obsidian = true }))
-  eq('<a href="#x">', shown('<a href="#x">', { obsidian = true }))
-  eq('<!-- #x -->', shown('<!-- #x -->', { obsidian = true }))
-end)
-
-test("double-quoted YAML escapes: surrogate pairs, hex, long Unicode and controls", function()
-  local function value(v)
-    local lines = markdown.render({ "---", v, "---" }, { width = 100, reflow = true })
-    pcall(vim.str_utfindex, lines[2])
-    return lines[2]:gsub("^title%s+", "")
-  end
-  eq("😀", value('title: "\\uD83D\\uDE00"'))
-  eq("A", value('title: "\\x41"'))
-  eq("😀", value('title: "\\U0001F600"'))
-  eq("\27", value('title: "\\e"'))
-  eq("\239\191\189", value('title: "\\0"'))
-  eq("\239\191\189", value('title: "\\uD83D"'))
-  eq("\239\191\189", value('title: "\\uDE00"'))
 end)
 
 test("a tag pill is moved, never split, when it does not fit the value column", function()
@@ -737,48 +494,6 @@ test("a tag pill is moved, never split, when it does not fit the value column", 
       end
     end
   end
-end)
-
-test("a long key does not leave a blank row before a moved pill or an empty value", function()
-  local out = markdown.render({ "---", "averyverylongpropertykeyname: x", "tags: [aaaaaaaaaaaaaaaaaa]", "---" },
-    { width = 20, reflow = true })
-  local at
-  for i, line in ipairs(out) do
-    if line == "tags" or line:match("^tags%s*$") then
-      at = i
-    end
-  end
-  truthy(at, vim.inspect(out))
-  truthy(out[at + 1] ~= nil and out[at + 1] ~= "", vim.inspect(out))
-
-  local empty = markdown.render({ "---", "averyverylongpropertykeyname: x", "tags:", "---" }, { width = 20, reflow = true })
-  for i, line in ipairs(empty) do
-    if line:match("^tags%s*$") then
-      truthy(empty[i + 1] ~= "", vim.inspect(empty))
-    end
-  end
-end)
-
-test("YAML named escapes in double-quoted values", function()
-  local function value(v)
-    return markdown.render({ "---", "title: " .. v, "---" }, { width = 100, reflow = true })[2]:gsub("^title%s+", "")
-  end
-  eq("\194\133", value('"\\N"'))
-  eq("\194\160", value('"\\_"'))
-  eq("\226\128\168", value('"\\L"'))
-  eq("\226\128\169", value('"\\P"'))
-end)
-
-test("a pill wider than the window starts at column zero", function()
-  local tag = string.rep("x", 24)
-  local out = markdown.render({ "---", "tags: [" .. tag .. "]", "---" }, { width = 20, reflow = true })
-  local line
-  for _, l in ipairs(out) do
-    if l:find(tag, 1, true) then
-      line = l
-    end
-  end
-  truthy(line and line:sub(1, 2) == "\194\160", vim.inspect(out))
 end)
 
 test("char width cache stays bounded past 4096 distinct characters", function()

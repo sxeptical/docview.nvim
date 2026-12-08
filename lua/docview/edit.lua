@@ -5,6 +5,13 @@
 -- (docview.history): on every save, or only the first of a session (config.edit.backup).
 local M = {}
 
+local byte = string.byte
+local find = string.find
+local gsub = string.gsub
+local lower = string.lower
+local sub = string.sub
+local concat = table.concat
+
 M.formats = {
   docx = { kind = "pandoc", from = "docx", to = "docx", reference = true, ft = "markdown" },
   odt = { kind = "pandoc", from = "odt", to = "odt", reference = true, ft = "markdown" },
@@ -24,7 +31,6 @@ M.formats = {
 M.sessions = {}
 
 local group = vim.api.nvim_create_augroup("docview.edit", { clear = true })
-local sheet_marker = "^### Sheet: (.*)$"
 
 local function notify(msg, level)
   vim.notify("docview: " .. msg, level or vim.log.levels.INFO)
@@ -45,8 +51,18 @@ end
 --- A cell as a CSV field, quoted when it would otherwise read back differently (also a
 --- value that looks like a sheet header).
 function M.csv_field(v)
-  if v:find('[,"\n\r]') or v:match("^%s") or v:match("%s$") or v:match(sheet_marker) then
-    return '"' .. v:gsub('"', '""') .. '"'
+  local len = #v
+  if len == 0 then
+    return v
+  end
+  local b1, b2 = byte(v, 1), byte(v, len)
+  if
+    b1 == 32 or (b1 >= 9 and b1 <= 13)
+    or b2 == 32 or (b2 >= 9 and b2 <= 13)
+    or find(v, '[,"\n\r]')
+    or (b1 == 35 and sub(v, 1, 11) == "### Sheet: ")
+  then
+    return '"' .. gsub(v, '"', '""') .. '"'
   end
   return v
 end
@@ -66,124 +82,248 @@ local function xlsx_to_csv(path)
     for r = 1, sheet.max_row do
       local cells, last = sheet.rows[r] or {}, 0
       for c in pairs(cells) do
-        last = math.max(last, c)
+        if c > last then
+          last = c
+        end
       end
       local fields = {}
       for c = 1, last do
         fields[c] = csv_field(cells[c] or "")
       end
-      vim.list_extend(lines, vim.split(table.concat(fields, ","), "\n", { plain = true }))
+      local row_str = concat(fields, ",")
+      if find(row_str, "\n", 1, true) then
+        vim.list_extend(lines, vim.split(row_str, "\n", { plain = true }))
+      else
+        lines[#lines + 1] = row_str
+      end
     end
   end
   return lines
+end
+
+local function row_empty(r)
+  for i = 1, #r do
+    if r[i] ~= "" then
+      return false
+    end
+  end
+  return true
 end
 
 --- Parses the edit buffer back into sheets ({ name, rows = { { values... } } }); quoted
 --- fields may span lines. As in RFC 4180, a quote only starts a quoted field at the
 --- beginning of a field, so `5" pipe` stays as typed.
 function M.csv_to_sheets(lines)
-  local sheets, sheet = {}, nil
-  local row, field, in_quotes = {}, {}, false
-  local function finish_field()
-    row[#row + 1] = table.concat(field)
-    field = {}
+  local sheets, ns = {}, 0
+  local sheet, rows, nrows = nil, nil, 0
+  local row, rn = {}, 0
+  local field, fn = {}, 0
+  local in_quotes = false
+
+  local function take_field()
+    if fn == 0 then
+      return ""
+    elseif fn == 1 then
+      local v = field[1]
+      field[1] = nil
+      fn = 0
+      return v
+    end
+    local v = concat(field, "", 1, fn)
+    for k = 1, fn do
+      field[k] = nil
+    end
+    fn = 0
+    return v
   end
-  local function finish_row()
-    finish_field()
-    sheet.rows[#sheet.rows + 1] = row
-    row = {}
-  end
-  for _, line in ipairs(lines) do
-    local name = not in_quotes and line:match(sheet_marker)
-    if name then
-      sheet = { name = name, rows = {} }
-      sheets[#sheets + 1] = sheet
+
+  for li = 1, #lines do
+    local line = lines[li]
+    if not in_quotes and byte(line, 1) == 35 and sub(line, 1, 11) == "### Sheet: " then
+      rows = {}
+      nrows = 0
+      sheet = { name = sub(line, 12), rows = rows }
+      ns = ns + 1
+      sheets[ns] = sheet
     else
       if not sheet then
-        sheet = { name = "Sheet1", rows = {} }
-        sheets[#sheets + 1] = sheet
+        rows = {}
+        nrows = 0
+        sheet = { name = "Sheet1", rows = rows }
+        ns = ns + 1
+        sheets[ns] = sheet
       end
-      if in_quotes then
-        field[#field + 1] = "\n"
-      end
-      if not in_quotes and not line:find('"', 1, true) then
+      if not in_quotes and not find(line, '"', 1, true) then
         -- No quote, so the line is plain comma-separated fields.
-        local start = 1
+        local start, n = 1, 0
         while true do
-          local comma = line:find(",", start, true)
+          local comma = find(line, ",", start, true)
+          n = n + 1
           if not comma then
-            field = { line:sub(start) }
+            row[n] = sub(line, start)
             break
           end
-          row[#row + 1] = line:sub(start, comma - 1)
+          row[n] = sub(line, start, comma - 1)
           start = comma + 1
         end
+        nrows = nrows + 1
+        rows[nrows] = row
+        row = {}
       else
-        -- Quotes are only special at the start of a field and inside it; copy the text
-        -- between them in runs rather than one character at a time.
-        local i = 1
-        while i <= #line do
+        if in_quotes then
+          fn = fn + 1
+          field[fn] = "\n"
+        end
+        local i, len = 1, #line
+        while true do
           if in_quotes then
-            local q = line:find('"', i, true)
+            local q = find(line, '"', i, true)
             if not q then
-              field[#field + 1] = line:sub(i)
+              if i <= len then
+                fn = fn + 1
+                field[fn] = sub(line, i)
+              end
               break
             end
-            if q > i then
-              field[#field + 1] = line:sub(i, q - 1)
-            end
-            if line:sub(q + 1, q + 1) == '"' then
-              field[#field + 1] = '"'
+            if byte(line, q + 1) == 34 then
+              fn = fn + 1
+              field[fn] = sub(line, i, q)
               i = q + 2
             else
+              if q > i then
+                fn = fn + 1
+                field[fn] = sub(line, i, q - 1)
+              end
               in_quotes = false
               i = q + 1
+              if i > len then
+                rn = rn + 1
+                row[rn] = take_field()
+                break
+              elseif byte(line, i) == 44 then
+                rn = rn + 1
+                row[rn] = take_field()
+                i = i + 1
+                if i > len then
+                  rn = rn + 1
+                  row[rn] = ""
+                  break
+                end
+              else
+                local comma = find(line, ",", i, true)
+                if not comma then
+                  fn = fn + 1
+                  field[fn] = sub(line, i)
+                  rn = rn + 1
+                  row[rn] = take_field()
+                  break
+                end
+                fn = fn + 1
+                field[fn] = sub(line, i, comma - 1)
+                rn = rn + 1
+                row[rn] = take_field()
+                i = comma + 1
+                if i > len then
+                  rn = rn + 1
+                  row[rn] = ""
+                  break
+                end
+              end
             end
           else
-            local special = line:find('[",]', i)
-            if not special then
-              field[#field + 1] = line:sub(i)
+            if i > len then
+              rn = rn + 1
+              row[rn] = ""
               break
             end
-            if special > i then
-              field[#field + 1] = line:sub(i, special - 1)
-            end
-            local ch = line:sub(special, special)
-            if ch == '"' and #field == 0 then
-              in_quotes = true
-            elseif ch == "," then
-              finish_field()
+            if byte(line, i) == 34 then
+              i = i + 1
+              local q = find(line, '"', i, true)
+              if q and byte(line, q + 1) ~= 34 then
+                local next_b = byte(line, q + 1)
+                if not next_b then
+                  rn = rn + 1
+                  row[rn] = sub(line, i, q - 1)
+                  break
+                elseif next_b == 44 then
+                  rn = rn + 1
+                  row[rn] = sub(line, i, q - 1)
+                  i = q + 2
+                  if i > len then
+                    rn = rn + 1
+                    row[rn] = ""
+                    break
+                  end
+                else
+                  local prefix = sub(line, i, q - 1)
+                  local comma = find(line, ",", q + 1, true)
+                  if not comma then
+                    rn = rn + 1
+                    row[rn] = prefix .. sub(line, q + 1)
+                    break
+                  end
+                  rn = rn + 1
+                  row[rn] = prefix .. sub(line, q + 1, comma - 1)
+                  i = comma + 1
+                  if i > len then
+                    rn = rn + 1
+                    row[rn] = ""
+                    break
+                  end
+                end
+              else
+                in_quotes = true
+              end
             else
-              field[#field + 1] = ch
+              local comma = find(line, ",", i, true)
+              if not comma then
+                rn = rn + 1
+                row[rn] = sub(line, i)
+                break
+              end
+              rn = rn + 1
+              row[rn] = sub(line, i, comma - 1)
+              i = comma + 1
+              if i > len then
+                rn = rn + 1
+                row[rn] = ""
+                break
+              end
             end
-            i = special + 1
           end
         end
-      end
-      if not in_quotes then
-        finish_row()
+        if not in_quotes then
+          nrows = nrows + 1
+          rows[nrows] = row
+          row = {}
+          rn = 0
+        end
       end
     end
   end
   if in_quotes then
-    finish_row()
+    rn = rn + 1
+    row[rn] = take_field()
+    nrows = nrows + 1
+    rows[nrows] = row
   end
 
   local used = {}
   for _, s in ipairs(sheets) do
-    while #s.rows > 0 and table.concat(s.rows[#s.rows]) == "" do
-      s.rows[#s.rows] = nil
+    local srows = s.rows
+    while #srows > 0 and row_empty(srows[#srows]) do
+      srows[#srows] = nil
     end
     -- Excel rejects names over 31 characters, with []:*?/\ or used twice.
-    local base = vim.trim(s.name):gsub("[%[%]:*?/\\]", "_")
+    local base = gsub(vim.trim(s.name), "[%[%]:*?/\\]", "_")
     base = vim.fn.strcharpart(base, 0, 31)
     base = base ~= "" and base or "Sheet"
     local name, n = base, 2
-    while used[name:lower()] do
+    while used[lower(name)] do
       local suffix = (" (%d)"):format(n)
       name, n = vim.fn.strcharpart(base, 0, 31 - #suffix) .. suffix, n + 1
     end
-    used[name:lower()] = true
+    used[lower(name)] = true
     s.name = name
   end
   return sheets
@@ -263,8 +403,9 @@ local function make_reference(s)
       .. require("docview.install").hint("zip") .. ")", vim.log.levels.WARN)
     return true
   end
+  local zip_globs = { ["["] = "[[]", ["*"] = "[*]", ["?"] = "[?]" }
   local function read(member)
-    return exec({ "unzip", "-p", ref, member }) or ""
+    return exec({ "unzip", "-p", ref, (member:gsub("[%[%*%?]", zip_globs)) }) or ""
   end
   local listing = exec({ "unzip", "-Z1", ref }) or ""
   local keep = {}
@@ -278,7 +419,7 @@ local function make_reference(s)
   local drop = {}
   for target in read("word/_rels/document.xml.rels"):gmatch('Target="media/([^"]+)"') do
     if not keep[target] then
-      drop[#drop + 1] = "word/media/" .. target
+      drop[#drop + 1] = ("word/media/" .. target):gsub("[%[%*%?]", zip_globs)
     end
   end
   if #drop > 0 then
@@ -353,8 +494,10 @@ end
 local function normalize(s)
   -- Typographic punctuation (U+2000–U+203F) and no-break spaces first; pandoc writes
   -- curly quotes and dashes as plain ones. Also the frames of tables (U+2500–U+257F).
-  s = s:gsub("\226\128[\128-\191]", " "):gsub("\194\160", " "):gsub("\226[\148\149][\128-\191]", " ")
-  return vim.trim((s:lower():gsub("[^%w\128-\255]+", " ")))
+  if find(s, "[\128-\255]") then
+    s = gsub(gsub(gsub(s, "\226\128[\128-\191]", " "), "\194\160", " "), "\226[\148\149][\128-\191]", " ")
+  end
+  return vim.trim((gsub(lower(s), "[^%w\128-\255]+", " ")))
 end
 
 --- The line of `lines` where the text read in the viewer is (`where` from
@@ -362,17 +505,18 @@ end
 --- at its occurrence nearest `where.ratio` of the way through; with none found, the line
 --- `where.ratio` of the way through.
 function M.locate(lines, where)
-  local parts, line_at, starts, pos = {}, {}, {}, 1
-  for i, line in ipairs(lines) do
-    local n = normalize(line)
+  local parts, line_at, starts, pn, pos = {}, {}, {}, 0, 1
+  for i = 1, #lines do
+    local n = normalize(lines[i])
     if n ~= "" then
-      parts[#parts + 1], line_at[#parts + 1], starts[#parts + 1] = n, i, pos
+      pn = pn + 1
+      parts[pn], line_at[pn], starts[pn] = n, i, pos
       pos = pos + #n + 1
     end
   end
-  local doc = table.concat(parts, " ")
+  local doc = concat(parts, " ")
   local function line_of(offset)
-    local lo, hi = 1, #starts
+    local lo, hi = 1, pn
     while lo < hi do
       local mid = math.floor((lo + hi + 1) / 2)
       if starts[mid] <= offset then
@@ -389,22 +533,28 @@ function M.locate(lines, where)
     local needle = normalize(anchor)
     -- Short lines ("Introduction", a page number) turn up anywhere.
     if #needle >= 12 and not anchor:match(page_header) then
-      local found, from = {}, 1
-      while #found < 20 do
-        local s = doc:find(needle, from, true)
-        if not s then
-          break
+      local first = find(doc, needle, 1, true)
+      if first then
+        local second = find(doc, needle, first + 1, true)
+        if not second then
+          return line_of(first)
         end
-        found[#found + 1], from = s, s + 1
-      end
-      if #found == 1 then
-        return line_of(found[1])
-      end
-      if #found > 1 and not nearest then
-        table.sort(found, function(a, b)
-          return math.abs(a - guess) < math.abs(b - guess)
-        end)
-        nearest = found[1]
+        if not nearest then
+          local best, best_dist = first, math.abs(first - guess)
+          local cur, count = second, 2
+          while cur do
+            local d = math.abs(cur - guess)
+            if d < best_dist then
+              best, best_dist = cur, d
+            end
+            if count >= 20 then
+              break
+            end
+            cur = find(doc, needle, cur + 1, true)
+            count = count + 1
+          end
+          nearest = best
+        end
       end
     end
   end
@@ -546,6 +696,9 @@ function M.stop(buf)
     require("docview.pages").stop(s.preview)
     vim.api.nvim_buf_delete(s.preview, { force = true })
   end
+  if s.dir and vim.startswith(s.dir, require("docview.cache").root() .. "/edit/") then
+    vim.fn.delete(s.dir, "rf")
+  end
 end
 
 function M.start(buf)
@@ -579,11 +732,13 @@ function M.start(buf)
   if fmt.reference then
     local ok, rerr = make_reference(s)
     if not ok then
+      vim.fn.delete(s.dir, "rf")
       return notify("could not open for editing: could not copy the document: " .. tostring(rerr), vim.log.levels.ERROR)
     end
   end
   local lines, err = to_text(s)
   if not lines then
+    vim.fn.delete(s.dir, "rf")
     err = require("docview.install").pandoc_too_old(err) or err
     return notify("could not open for editing: " .. err, vim.log.levels.ERROR)
   end

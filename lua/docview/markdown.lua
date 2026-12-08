@@ -6,16 +6,111 @@
 -- the number of the line it comes from.
 local M = {}
 
-local BORDER = "DocviewBorder"
-
--- Bytes at which M.inline has something to do; a string without them is plain text. The
--- table is much faster to test in a byte loop than a Lua pattern is to search with.
-local SPECIAL_OLD, SPECIAL_NEW = {}, {}
-for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36 }) do
-  SPECIAL_OLD[b] = true
-  SPECIAL_NEW[b] = true
+local ok_tnew, tnew = pcall(require, "table.new")
+if not ok_tnew then
+  tnew = function()
+    return {}
+  end
 end
-SPECIAL_NEW[35] = true -- #
+
+local byte, sub, find, gsub, match, rep = string.byte, string.sub, string.find, string.gsub, string.match, string.rep
+local concat = table.concat
+local min, max, floor = math.min, math.max, math.floor
+
+local BORDER = "DocviewBorder"
+local BORDER_HL = { BORDER }
+local CODE_BLOCK_HL = { "@markup.raw.block.markdown" }
+local HEADING_HL = {
+  "@markup.heading.1.markdown",
+  "@markup.heading.2.markdown",
+  "@markup.heading.3.markdown",
+  "@markup.heading.4.markdown",
+  "@markup.heading.5.markdown",
+  "@markup.heading.6.markdown",
+}
+local BULLETS = { "•", "◦", "▪" }
+local QUOTE_BAR = { "▌ ", hl = BORDER_HL }
+local SEG_LEFT_BORDER = { "│ ", hl = BORDER_HL }
+local SEG_MID_BORDER = { " │ ", hl = BORDER_HL }
+local SEG_RIGHT_BORDER = { " │", hl = BORDER_HL }
+local EMPTY_SEG = { "" }
+local RULE_TOP = { "╭", "─", "┬", "╮" }
+local RULE_MID = { "├", "─", "┼", "┤" }
+local RULE_HEAD_TALL = { "╞", "═", "╪", "╡" }
+local RULE_BOT = { "╰", "─", "┴", "╯" }
+
+local space_cache, dash_cache, dbl_cache, heavy_cache = { [0] = "" }, { [0] = "" }, { [0] = "" }, { [0] = "" }
+local space_seg_cache = { [0] = EMPTY_SEG }
+local function rep_cached(cache, ch, n)
+  if n <= 0 then
+    return ""
+  end
+  local s = cache[n]
+  if s ~= nil then
+    return s
+  end
+  s = rep(ch, n)
+  if n <= 256 then
+    cache[n] = s
+  end
+  return s
+end
+
+local function rep_space(n)
+  return rep_cached(space_cache, " ", n)
+end
+
+local function space_seg(n)
+  if n <= 0 then
+    return EMPTY_SEG
+  end
+  local seg = space_seg_cache[n]
+  if seg ~= nil then
+    return seg
+  end
+  seg = { rep_space(n) }
+  if n <= 256 then
+    space_seg_cache[n] = seg
+  end
+  return seg
+end
+
+local function rep_rule(ch, n)
+  if ch == "─" then
+    return rep_cached(dash_cache, "─", n)
+  elseif ch == "═" then
+    return rep_cached(dbl_cache, "═", n)
+  elseif ch == "━" then
+    return rep_cached(heavy_cache, "━", n)
+  end
+  return rep(ch, n)
+end
+
+-- Bytes at which M.inline has something to do; a string without them is plain text.
+-- Dense lookup table (FFI uint8_t[256] under LuaJIT, dense Lua array fallback) avoids
+-- hash-table probes on every byte scanned.
+local ok_ffi, ffi = pcall(require, "ffi")
+local SPECIAL_OLD, SPECIAL_NEW
+if ok_ffi then
+  SPECIAL_OLD = ffi.new("uint8_t[256]")
+  SPECIAL_NEW = ffi.new("uint8_t[256]")
+  for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36 }) do
+    SPECIAL_OLD[b] = 1
+    SPECIAL_NEW[b] = 1
+  end
+  SPECIAL_NEW[35] = 1 -- #
+else
+  SPECIAL_OLD, SPECIAL_NEW = {}, {}
+  for i = 0, 255 do
+    SPECIAL_OLD[i] = 0
+    SPECIAL_NEW[i] = 0
+  end
+  for _, b in ipairs({ 92, 96, 42, 95, 126, 91, 33, 60, 38, 10, 36 }) do
+    SPECIAL_OLD[b] = 1
+    SPECIAL_NEW[b] = 1
+  end
+  SPECIAL_NEW[35] = 1 -- #
+end
 
 local function special_for(opts)
   return (opts and opts.obsidian) and SPECIAL_NEW or SPECIAL_OLD
@@ -30,9 +125,9 @@ local function punct_byte(b)
 end
 
 local function has_inline(s, opts)
-  local byte, special = string.byte, special_for(opts)
+  local special = special_for(opts)
   for i = 1, #s do
-    if special[byte(s, i)] then
+    if special[byte(s, i)] ~= 0 then
       return true
     end
   end
@@ -44,7 +139,7 @@ end
 local function first_byte(line)
   local i, n = 1, #line
   while i <= n do
-    local b = line:byte(i)
+    local b = byte(line, i)
     if b ~= 32 and b ~= 9 then
       return b
     end
@@ -52,13 +147,91 @@ local function first_byte(line)
   end
 end
 
--- Most tokens have no highlight of their own, and tokens are made by the thousand: share
--- one empty list, and copy it before adding a highlight.
+-- Pure-byte trim for ASCII whitespace (same semantics as vim.trim on ASCII).
+local function trim_ws(s)
+  local n = #s
+  local a = 1
+  while a <= n and space_byte(byte(s, a)) do
+    a = a + 1
+  end
+  local b = n
+  while b >= a and space_byte(byte(s, b)) do
+    b = b - 1
+  end
+  if a == 1 and b == n then
+    return s
+  end
+  return sub(s, a, b)
+end
+
+local function has_scheme(url)
+  local n = #url
+  if n < 3 then
+    return false
+  end
+  local b = byte(url, 1)
+  if not ((b >= 65 and b <= 90) or (b >= 97 and b <= 122)) then
+    return false
+  end
+  for i = 2, n do
+    local c = byte(url, i)
+    if c == 58 then -- :
+      return i > 2
+    end
+    if not ((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46) then
+      return false
+    end
+  end
+  return false
+end
+
+-- Most tokens have no highlight of their own, or a single common highlight group.
+-- Share read-only highlight lists and copy-on-write before appending a second group.
 local EMPTY_HL = {}
+local HL_INLINE_CODE = { "@markup.raw.markdown_inline", "DocviewInlineCode" }
+local HL_SINGLE = {
+  ["@markup.strong"] = { "@markup.strong" },
+  ["@markup.italic"] = { "@markup.italic" },
+  ["@markup.strikethrough"] = { "@markup.strikethrough" },
+  ["@markup.link"] = { "@markup.link" },
+  ["@markup.link.label"] = { "@markup.link.label" },
+  ["@markup.link.url"] = { "@markup.link.url" },
+  ["@markup.list.markdown"] = { "@markup.list.markdown" },
+  ["DocviewWikiLink"] = { "DocviewWikiLink" },
+  ["DocviewTag"] = { "DocviewTag" },
+  ["@markup.heading.1.markdown"] = { "@markup.heading.1.markdown" },
+  ["@markup.heading.2.markdown"] = { "@markup.heading.2.markdown" },
+  ["@markup.heading.3.markdown"] = { "@markup.heading.3.markdown" },
+  ["@markup.heading.4.markdown"] = { "@markup.heading.4.markdown" },
+  ["@markup.heading.5.markdown"] = { "@markup.heading.5.markdown" },
+  ["@markup.heading.6.markdown"] = { "@markup.heading.6.markdown" },
+}
+local HL_HEADING_BOLD = {
+  { "@markup.heading.1.markdown", "DocviewHeadingBold" },
+  { "@markup.heading.2.markdown", "DocviewHeadingBold" },
+}
+local HL_SHARED = {
+  [EMPTY_HL] = true,
+  [HL_INLINE_CODE] = true,
+  [HL_HEADING_BOLD[1]] = true,
+  [HL_HEADING_BOLD[2]] = true,
+}
+for _, t in pairs(HL_SINGLE) do
+  HL_SHARED[t] = true
+end
+
 local function add_hl(tok, hl)
   local list = tok.hl
   if list == EMPTY_HL or not list then
-    tok.hl = { hl }
+    tok.hl = HL_SINGLE[hl] or { hl }
+  elseif HL_SHARED[list] then
+    local n = #list
+    local copy = {}
+    for i = 1, n do
+      copy[i] = list[i]
+    end
+    copy[n + 1] = hl
+    tok.hl = copy
   else
     list[#list + 1] = hl
   end
@@ -66,13 +239,29 @@ end
 
 local width_cache, width_cached = {}, 0
 
+local function has_wide_or_tab(s)
+  for i = 1, #s do
+    local b = byte(s, i)
+    if b >= 128 or b == 9 then
+      return true
+    end
+  end
+  return false
+end
+
 local function width(s)
+  if find(s, "\t", 1, true) then
+    return vim.fn.strdisplaywidth(s)
+  end
   local w = width_cache[s]
   if w ~= nil then
     return w
   end
-  w = s:find("[\128-\255\t]") and vim.fn.strdisplaywidth(s) or #s
-  if #s <= 32 and width_cached < 8192 then
+  w = has_wide_or_tab(s) and vim.fn.strdisplaywidth(s) or #s
+  if #s <= 32 then
+    if width_cached >= 8192 then
+      width_cache, width_cached = {}, 0
+    end
     width_cache[s], width_cached = w, width_cached + 1
   end
   return w
@@ -84,28 +273,95 @@ M.width = width
 local entities = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = "\194\160" }
 
 local function entity(src, pos)
-  local name = src:match("^&(%w+);", pos)
-  if name and entities[name] then
-    return entities[name], pos + #name + 1
+  local n = #src
+  local b1 = byte(src, pos + 1)
+  if not b1 then
+    return
   end
-  local hex, num = src:match("^&#[xX](%x+);", pos), src:match("^&#(%d+);", pos)
-  local code = hex and tonumber(hex, 16) or tonumber(num or "")
-  if code and code > 31 and code < 0x110000 then
-    return vim.fn.nr2char(code, 1), pos + #(hex or num) + (hex and 3 or 2)
+  if b1 == 35 then -- #
+    local b2 = byte(src, pos + 2)
+    if not b2 then
+      return
+    end
+    if b2 == 120 or b2 == 88 then -- x / X
+      local j, code = pos + 3, 0
+      while j <= n do
+        local c = byte(src, j)
+        local d
+        if c >= 48 and c <= 57 then
+          d = c - 48
+        elseif c >= 65 and c <= 70 then
+          d = c - 55
+        elseif c >= 97 and c <= 102 then
+          d = c - 87
+        else
+          break
+        end
+        if code < 0x110000 then
+          code = code * 16 + d
+        end
+        j = j + 1
+      end
+      if j > pos + 3 and byte(src, j) == 59 and code > 31 and code < 0x110000 then
+        return vim.fn.nr2char(code, 1), j
+      end
+    else
+      local j, code = pos + 2, 0
+      while j <= n do
+        local c = byte(src, j)
+        if c >= 48 and c <= 57 then
+          if code < 0x110000 then
+            code = code * 10 + (c - 48)
+          end
+          j = j + 1
+        else
+          break
+        end
+      end
+      if j > pos + 2 and byte(src, j) == 59 and code > 31 and code < 0x110000 then
+        return vim.fn.nr2char(code, 1), j
+      end
+    end
+    return
+  end
+  -- Named entity: longest key in `entities` is 4 bytes.
+  local j = pos + 1
+  local limit = min(n, pos + 5)
+  while j <= limit do
+    local c = byte(src, j)
+    if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) then
+      j = j + 1
+    else
+      break
+    end
+  end
+  if j > pos + 1 and byte(src, j) == 59 then
+    local val = entities[sub(src, pos + 1, j - 1)]
+    if val then
+      return val, j
+    end
   end
 end
 
 -- End of the code span starting at `pos`, and how many backticks mark it.
 local function code_span(src, pos)
-  local ticks = src:match("^`+", pos)
-  local from = pos + #ticks
+  local n = #src
+  local ticks = 1
+  while pos + ticks <= n and byte(src, pos + ticks) == 96 do
+    ticks = ticks + 1
+  end
+  local from = pos + ticks
   while true do
-    local s, e = src:find("`+", from)
+    local s = find(src, "`", from, true)
     if not s then
-      return nil, #ticks
+      return nil, ticks
     end
-    if e - s + 1 == #ticks then
-      return e, #ticks
+    local e = s
+    while e < n and byte(src, e + 1) == 96 do
+      e = e + 1
+    end
+    if e - s + 1 == ticks then
+      return e, ticks
     end
     from = e + 1
   end
@@ -126,21 +382,21 @@ local html_styles = {
 }
 
 -- The bracket closing the one at `pos`.
-local function closing(src, pos, open, close)
-  local depth, i = 0, pos
-  while i <= #src do
-    local c = src:sub(i, i)
-    if c == "\\" then
+local function closing(src, pos, open_b, close_b)
+  local depth, i, n = 0, pos, #src
+  while i <= n do
+    local c = byte(src, i)
+    if c == 92 then -- \
       i = i + 1
-    elseif c == "`" then
+    elseif c == 96 then -- `
       local e, ticks = code_span(src, i)
       i = e or (i + ticks - 1)
-    elseif open == "(" and (c == '"' or c == "'") and src:sub(i - 1, i - 1):match("%s") then
+    elseif open_b == 40 and (c == 34 or c == 39) and i > 1 and space_byte(byte(src, i - 1)) then
       -- A link title, which may hold the parenthesis that ends the link.
       local j = i + 1
-      while j <= #src do
-        local d = src:sub(j, j)
-        if d == "\\" then
+      while j <= n do
+        local d = byte(src, j)
+        if d == 92 then
           j = j + 2
         elseif d == c then
           break
@@ -149,9 +405,9 @@ local function closing(src, pos, open, close)
         end
       end
       i = j
-    elseif c == open then
+    elseif c == open_b then
       depth = depth + 1
-    elseif c == close then
+    elseif c == close_b then
       depth = depth - 1
       if depth == 0 then
         return i
@@ -188,11 +444,14 @@ local function tag_char(s, i)
     end
     return
   end
+  if b < 0xC2 or b > 0xF4 then
+    return
+  end
   local len = b < 0xE0 and 2 or (b < 0xF0 and 3 or 4)
   if i + len - 1 > #s then
     return
   end
-  local cp = b % 32
+  local cp = b < 0xE0 and (b % 32) or (b < 0xF0 and (b % 16) or (b % 8))
   for k = 1, len - 1 do
     cp = cp * 64 + (s:byte(i + k) % 64)
   end
@@ -249,345 +508,455 @@ local function tag_end(src, pos)
   return i - 1
 end
 
-function M.inline(src, opts)
-  opts = opts or {}
-  local toks, delims = {}, {}
-  local function push(s, e, text, hl, url)
-    if e >= s then
-      local text = text or src:sub(s, e)
-      local list = hl and { hl } or EMPTY_HL
-      local pool = opts.__pool
-      local tok
-      if pool and pool.n > 0 then
-        tok = pool[pool.n]
-        pool[pool.n], pool.n = nil, pool.n - 1
-        tok.s, tok.e, tok.text, tok.hl, tok.url, tok.label = s, e, text, list, url, nil
-      else
-        tok = { s = s, e = e, text = text, hl = list, url = url }
-      end
-      toks[#toks + 1] = tok
-    end
-  end
-  -- The tokens of `src:sub(s, e)`, within a link.
-  local function nested(s, e, hl, url)
-    if s > e then
-      return
-    end
-    local text = src:sub(s, e)
-    if not has_inline(text, opts) then
-      toks[#toks + 1] = { s = s, e = e, text = text, hl = hl and { hl } or EMPTY_HL, url = url }
-      return
-    end
-    for _, tok in ipairs(M.inline(text, opts)) do
-      tok.s, tok.e, tok.url = tok.s + s - 1, tok.e + s - 1, url or tok.url
-      if hl then
-        add_hl(tok, hl)
-      end
-      toks[#toks + 1] = tok
-    end
-  end
+local DELIM_CHAR = { [42] = "*", [95] = "_", [126] = "~" }
 
-local function wiki_link(src, pos, embed)
+local function inline_push(toks, src, opts, s, e, text, hl, url)
+  if e >= s then
+    local t = text or sub(src, s, e)
+    local list = hl or EMPTY_HL
+    local pool = opts.__pool
+    local tok
+    if url == nil then
+      if pool and pool.n > 0 then
+        local pn = pool.n
+        tok = pool[pn]
+        pool[pn], pool.n = nil, pn - 1
+        tok.s, tok.e, tok.text, tok.hl = s, e, t, list
+      else
+        tok = { s = s, e = e, text = t, hl = list }
+      end
+    else
+      tok = { s = s, e = e, text = t, hl = list, url = url }
+    end
+    toks[#toks + 1] = tok
+  end
+end
+
+-- The tokens of `src:sub(s, e)`, within a link.
+local function inline_nested(toks, src, opts, s, e, hl, url)
+  if s > e then
+    return
+  end
+  local text = sub(src, s, e)
+  if not has_inline(text, opts) then
+    toks[#toks + 1] = { s = s, e = e, text = text, hl = hl and (HL_SINGLE[hl] or { hl }) or EMPTY_HL, url = url }
+    return
+  end
+  local inner = M.inline(text, opts)
+  for i = 1, #inner do
+    local tok = inner[i]
+    tok.s, tok.e, tok.url = tok.s + s - 1, tok.e + s - 1, url or tok.url
+    if hl then
+      add_hl(tok, hl)
+    end
+    toks[#toks + 1] = tok
+  end
+end
+
+local function inline_wiki_link(toks, src, opts, pos, embed)
   local from = pos + (embed and 3 or 2)
-  local close = src:find("]]", from, true)
+  local close = find(src, "]]", from, true)
   if not close then
     return
   end
-  local inner = src:sub(from, close - 1)
+  local inner = sub(src, from, close - 1)
   if opts.edit then
     -- Keep the source text that is shown; only the brackets (and a target before an
     -- alias) are hidden, so conceal never has to stand in for several characters.
     if embed then
-      push(pos, from - 1, "")
-      local name = inner:match("^([^|]*)")
-      push(from, from + #name - 1, nil, "DocviewWikiLink")
+      inline_push(toks, src, opts, pos, from - 1, "")
+      local name = match(inner, "^([^|]*)")
+      inline_push(toks, src, opts, from, from + #name - 1, nil, HL_SINGLE["DocviewWikiLink"])
       if from + #name <= close - 1 then
-        push(from + #name, close - 1, "")
+        inline_push(toks, src, opts, from + #name, close - 1, "")
       end
     else
-      local bar = inner:find("|", 1, true)
+      local bar = find(inner, "|", 1, true)
       if bar then
-        push(pos, from + bar - 1, "")
-        push(from + bar, close - 1, nil, "DocviewWikiLink")
+        inline_push(toks, src, opts, pos, from + bar - 1, "")
+        inline_push(toks, src, opts, from + bar, close - 1, nil, HL_SINGLE["DocviewWikiLink"])
       else
-        push(pos, from - 1, "")
-        push(from, close - 1, nil, "DocviewWikiLink")
+        inline_push(toks, src, opts, pos, from - 1, "")
+        inline_push(toks, src, opts, from, close - 1, nil, HL_SINGLE["DocviewWikiLink"])
       end
     end
-    push(close, close + 1, "")
+    inline_push(toks, src, opts, close, close + 1, "")
     return close + 1
   end
   local display
   if embed then
-    display = inner:match("^([^|#]*)")
+    display = match(inner, "^([^|#]*)")
   else
-    local target, alias = inner:match("^(.-)|(.*)$")
+    local target, alias = match(inner, "^(.-)|(.*)$")
     target = target or inner
     if alias == "" then
       alias = nil
     end
-    if target:sub(1, 1) == "#" then
-      display = target:sub(2)
+    if byte(target, 1) == 35 then
+      display = sub(target, 2)
     else
-      display = alias or target:gsub("#", " > ")
+      display = alias or gsub(target, "#", " > ")
     end
   end
-  push(pos, pos + (embed and 2 or 1), "")
-  push(from, close - 1, display, "DocviewWikiLink")
-  push(close, close + 1, "")
+  inline_push(toks, src, opts, pos, pos + (embed and 2 or 1), "")
+  inline_push(toks, src, opts, from, close - 1, display, HL_SINGLE["DocviewWikiLink"])
+  inline_push(toks, src, opts, close, close + 1, "")
   return close + 1
 end
 
-  -- `[text](url "title")` or `![alt](url)` with its bracket at `open`; returns its end.
-  local function link(pos, open)
-    local close = closing(src, open, "[", "]")
-    if not close then
-      return
-    end
-    local image = open > pos
-    if src:sub(close + 1, close + 1) == "(" then
-      local last = closing(src, close + 1, "(", ")")
-      if last then
-        local dest = vim.trim(src:sub(close + 2, last - 1))
-        local url = dest:match("^<(.-)>") or dest:match("^%S*")
-        -- Pandoc's attributes (the size of an image) right after it.
-        local attrs = opts.edit and src:match("^%b{}", last + 1)
-        last = last + (attrs and #attrs or 0)
-        local tags = opts.obsidian
-        opts.obsidian = false
-        if image and not opts.edit then
-          push(pos, open, "[image" .. (close > open + 1 and ": " or ""), "@markup.link")
-          nested(open + 1, close - 1, "@markup.link")
-          push(close, last, "]", "@markup.link")
-        else
-          push(pos, open, "")
-          nested(open + 1, close - 1, "@markup.link.label", not image and url or nil)
-          push(close, last, "")
-          if image and close == open + 1 then
-            toks[#toks].label = "[image]"
-          end
-        end
-        opts.obsidian = tags
-        return last
+-- `[text](url "title")` or `![alt](url)` with its bracket at `open`; returns its end.
+local function inline_link(toks, src, opts, pos, open)
+  local close = closing(src, open, 91, 93)
+  if not close then
+    return
+  end
+  local image = open > pos
+  if byte(src, close + 1) == 40 then -- (
+    local last = closing(src, close + 1, 40, 41)
+    if last then
+      local dest = trim_ws(sub(src, close + 2, last - 1))
+      local url
+      if byte(dest, 1) == 60 then
+        url = match(dest, "^<(.-)>")
       end
+      if not url then
+        local dn, u = #dest, 1
+        while u <= dn and not space_byte(byte(dest, u)) do
+          u = u + 1
+        end
+        url = u > dn and dest or sub(dest, 1, u - 1)
+      end
+      -- Pandoc's attributes (the size of an image) right after it.
+      local attrs = opts.edit and byte(src, last + 1) == 123 and match(src, "^%b{}", last + 1)
+      last = last + (attrs and #attrs or 0)
+      local tags = opts.obsidian
+      opts.obsidian = false
+      if image and not opts.edit then
+        inline_push(toks, src, opts, pos, open, close > open + 1 and "[image: " or "[image", HL_SINGLE["@markup.link"])
+        inline_nested(toks, src, opts, open + 1, close - 1, "@markup.link")
+        inline_push(toks, src, opts, close, last, "]", HL_SINGLE["@markup.link"])
+      else
+        inline_push(toks, src, opts, pos, open, "")
+        inline_nested(toks, src, opts, open + 1, close - 1, "@markup.link.label", not image and url or nil)
+        inline_push(toks, src, opts, close, last, "")
+        if image and close == open + 1 then
+          toks[#toks].label = "[image]"
+        end
+      end
+      opts.obsidian = tags
+      return last
     end
-    local note = not image and src:match("^%^([^%]%s]+)%]", open + 1)
+  end
+  if not image and byte(src, open + 1) == 94 then -- ^
+    local note = match(src, "^%^([^%]%s]+)%]", open + 1)
     if note then
-      push(open, open + 1, opts.edit and "" or "[", "@markup.link")
+      inline_push(toks, src, opts, open, open + 1, opts.edit and "" or "[", HL_SINGLE["@markup.link"])
       -- In the source only the brackets go: ^1 still tells it from a number.
       if opts.edit then
         toks[#toks].e = open
-        push(open + 1, open + 1)
+        inline_push(toks, src, opts, open + 1, open + 1, "^")
       end
-      push(open + 2, close - 1, nil, "@markup.link")
-      push(close, close, opts.edit and "" or "]", "@markup.link")
-      return close
-    end
-    if opts.treesitter and not image and src:sub(open + 1, close - 1):find("%S") then
-      push(open, open, "")
-      nested(open + 1, close - 1)
-      push(close, close, "")
+      inline_push(toks, src, opts, open + 2, close - 1, nil, HL_SINGLE["@markup.link"])
+      inline_push(toks, src, opts, close, close, opts.edit and "" or "]", HL_SINGLE["@markup.link"])
       return close
     end
   end
+  if opts.treesitter and not image then
+    local has_ns = false
+    for k = open + 1, close - 1 do
+      if not space_byte(byte(src, k)) then
+        has_ns = true
+        break
+      end
+    end
+    if has_ns then
+      inline_push(toks, src, opts, open, open, "")
+      inline_nested(toks, src, opts, open + 1, close - 1)
+      inline_push(toks, src, opts, close, close, "")
+      return close
+    end
+  end
+end
+
+-- Reusable stack-segmented delimiter arrays for M.inline (supports recursion via d_top).
+local d_c, d_n, d_low, d_high, d_open, d_close = {}, {}, {}, {}, {}, {}
+local d_top = 0
+
+local function opener_for(base, ci, treesitter)
+  local cc = d_c[ci]
+  local c_open, c_n = d_open[ci], d_n[ci]
+  local c_span = d_high[ci] - d_low[ci] + 1
+  for oi = ci - 1, base + 1, -1 do
+    if d_c[oi] == cc and d_open[oi] and d_low[oi] <= d_high[oi] then
+      local o_n = d_n[oi]
+      local clash = (d_close[oi] or c_open) and (o_n + c_n) % 3 == 0 and (o_n % 3 ~= 0 or c_n % 3 ~= 0)
+      if cc == 126 then -- ~
+        local n = d_high[oi] - d_low[oi] + 1
+        clash = n ~= c_span or n > 2 or (n == 1 and not treesitter)
+      end
+      if not clash then
+        return oi
+      end
+    end
+  end
+end
+
+function M.inline(src, opts)
+  opts = opts or {}
+  local toks = {}
+  local d_base = d_top
+  local has_closer = false
 
   local pos, nsrc = 1, #src
-  local byte, special = string.byte, special_for(opts)
+  local src_lower
+  local special = special_for(opts)
   while pos <= nsrc do
     -- Scanned by byte: Lua's pattern matcher is much slower here than this loop.
     local at = pos
     while at <= nsrc do
-      if special[byte(src, at)] then
+      if special[byte(src, at)] ~= 0 then
         break
       end
       at = at + 1
     end
-    push(pos, at - 1)
+    if at > pos then
+      inline_push(toks, src, opts, pos, at - 1)
+    end
     pos = at
-    local c = src:sub(pos, pos)
+    if pos > nsrc then
+      break
+    end
+    local b = byte(src, pos)
     local done -- last byte of what was recognised here
-    if c == "\\" then
-      local nxt = src:sub(pos + 1, pos + 1)
-      if nxt == "\n" then
-        push(pos, pos + 1, "\n")
+    if b == 92 then -- \
+      local nb = byte(src, pos + 1)
+      if nb == 10 then
+        inline_push(toks, src, opts, pos, pos + 1, "\n")
         done = pos + 1
-      elseif nxt:match("%p") then
-        push(pos, pos, "")
-        push(pos + 1, pos + 1)
+      elseif nb and punct_byte(nb) then
+        inline_push(toks, src, opts, pos, pos, "")
+        inline_push(toks, src, opts, pos + 1, pos + 1)
         done = pos + 1
       end
-    elseif c == "\n" then
+    elseif b == 10 then -- \n
       local prev = toks[#toks]
-      local hard = not opts.reflow or (prev and prev.text:match("  $"))
-      push(pos, pos, hard and "\n" or " ")
+      local hard = not opts.reflow
+      if not hard and prev then
+        local pt = prev.text
+        local pn = #pt
+        hard = pn >= 2 and byte(pt, pn) == 32 and byte(pt, pn - 1) == 32
+      end
+      inline_push(toks, src, opts, pos, pos, hard and "\n" or " ")
       done = pos
-    elseif c == "`" then
+    elseif b == 96 then -- `
       local e, ticks = code_span(src, pos)
       if e then
         -- One space inside each end is part of the markup: `` `x` ``.
-        local inner = src:sub(pos + ticks, e - ticks)
-        local pad = inner:match("^ .* $") and inner:find("%S") and 1 or 0
-        pad = opts.edit and 0 or pad
-        push(pos, pos + ticks - 1 + pad, "")
-        push(pos + ticks + pad, e - ticks - pad, nil, "@markup.raw.markdown_inline")
-        toks[#toks].hl[2] = "DocviewInlineCode"
-        if opts.reflow and toks[#toks].text:find("\n") then
-          toks[#toks].text = toks[#toks].text:gsub("\n", " ")
+        local is, ie = pos + ticks, e - ticks
+        local pad = 0
+        if not opts.edit and ie > is and byte(src, is) == 32 and byte(src, ie) == 32 then
+          for k = is + 1, ie - 1 do
+            if not space_byte(byte(src, k)) then
+              pad = 1
+              break
+            end
+          end
         end
-        push(e - ticks + 1 - pad, e, "")
+        inline_push(toks, src, opts, pos, pos + ticks - 1 + pad, "")
+        inline_push(toks, src, opts, is + pad, ie - pad, nil, HL_INLINE_CODE)
+        if opts.reflow then
+          local code_tok = toks[#toks]
+          if find(code_tok.text, "\n", 1, true) then
+            code_tok.text = gsub(code_tok.text, "\n", " ")
+          end
+        end
+        inline_push(toks, src, opts, e - ticks + 1 - pad, e, "")
         done = e
       else
-        push(pos, pos + ticks - 1)
+        inline_push(toks, src, opts, pos, pos + ticks - 1)
         done = pos + ticks - 1
       end
-    elseif c == "$" then
+    elseif b == 36 then -- $
       -- Math keeps its source. "$5 and $6" is none: a space comes before the second $.
-      local e = select(2, src:find("^%$%$.-%$%$", pos)) or select(2, src:find("^%$[^%s$][^$]-%$", pos))
-        or select(2, src:find("^%$[^%s$]%$", pos))
-      if e and not src:sub(e - 1, e - 1):match("%s") and not src:sub(e + 1, e + 1):match("%d") then
-        push(pos, e)
-        done = e
+      if find(src, "$", pos + 1, true) then
+        local _, e = find(src, "^%$%$.-%$%$", pos)
+        if not e then
+          _, e = find(src, "^%$[^%s$][^$]-%$", pos)
+        end
+        if not e then
+          _, e = find(src, "^%$[^%s$]%$", pos)
+        end
+        if e and not space_byte(byte(src, e - 1)) then
+          local nb = byte(src, e + 1)
+          if not (nb and nb >= 48 and nb <= 57) then
+            inline_push(toks, src, opts, pos, e)
+            done = e
+          end
+        end
       end
-    elseif c == "<" then
-      local url = src:match("^<(%a[%w+.-]+:[^%s<>]*)>", pos)
-      local mail = not url and src:match("^<([^%s<>@]+@[^%s<>]+)>", pos)
-      local br = not opts.edit and src:match("^<[bB][rR]%s*/?>", pos)
-      if url or mail then
-        done = pos + #(url or mail) + 1
-        push(pos, pos, "")
-        push(pos + 1, done - 1, nil, "@markup.link.url", url or ("mailto:" .. mail))
-        push(done, done, "")
-      elseif br then
-        done = pos + #br - 1
-        push(pos, done, "\n")
-      elseif opts.html then
-        local tag, name = src:match("^(</?(%a%w*)[^<>]*>)", pos)
-        name = name and name:lower()
-        local comment = src:match("^<!%-%-.-%-%->", pos)
-        if comment then
-          done = pos + #comment - 1
-          push(pos, done, "")
-        elseif name and html_tags[name] then
-          done = pos + #tag - 1
-          push(pos, done, "")
-          if name == "img" then
-            local alt = tag:match('%salt%s*=%s*"([^"]+)"') or tag:match("%salt%s*=%s*'([^']+)'")
-            local label = alt and ("[image: %s]"):format(alt) or "[image]"
-            if opts.edit then
-              toks[#toks].label = label
-            else
-              toks[#toks].text, toks[#toks].hl = label, { "@markup.link" }
-            end
-          elseif html_styles[name] and tag:sub(2, 2) ~= "/" then
-            -- What it applies to, up to its end.
-            local from, to = src:lower():find("</" .. name .. ">", done + 1, true)
-            if from then
-              nested(done + 1, from - 1, html_styles[name])
-              push(from, to, "")
-              done = to
+    elseif b == 60 then -- <
+      -- Fast byte scan to '>' before running any patterns.
+      local j = pos + 1
+      local has_colon, has_at, has_ws_or_lt = false, false, false
+      while j <= nsrc do
+        local c = byte(src, j)
+        if c == 62 then -- >
+          break
+        elseif c == 58 then -- :
+          has_colon = true
+        elseif c == 64 then -- @
+          has_at = true
+        elseif c == 60 or space_byte(c) then
+          has_ws_or_lt = true
+        end
+        j = j + 1
+      end
+      if j <= nsrc then
+        local url, mail, br
+        if not has_ws_or_lt then
+          if has_colon then
+            url = match(src, "^<(%a[%w+.-]+:[^%s<>]*)>", pos)
+          end
+          if not url and has_at then
+            mail = match(src, "^<([^%s<>@]+@[^%s<>]+)>", pos)
+          end
+        end
+        if not url and not mail and not opts.edit then
+          local b1, b2 = byte(src, pos + 1), byte(src, pos + 2)
+          if (b1 == 98 or b1 == 66) and (b2 == 114 or b2 == 82) then
+            br = match(src, "^<[bB][rR]%s*/?>", pos)
+          end
+        end
+        if url or mail then
+          done = pos + #(url or mail) + 1
+          inline_push(toks, src, opts, pos, pos, "")
+          inline_push(toks, src, opts, pos + 1, done - 1, nil, HL_SINGLE["@markup.link.url"], url or ("mailto:" .. mail))
+          inline_push(toks, src, opts, done, done, "")
+        elseif br then
+          done = pos + #br - 1
+          inline_push(toks, src, opts, pos, done, "\n")
+        elseif opts.html then
+          local tag, name = match(src, "^(</?(%a%w*)[^<>]*>)", pos)
+          name = name and name:lower()
+          local comment = byte(src, pos + 1) == 33 and match(src, "^<!%-%-.-%-%->", pos)
+          if comment then
+            done = pos + #comment - 1
+            inline_push(toks, src, opts, pos, done, "")
+          elseif name and html_tags[name] then
+            done = pos + #tag - 1
+            inline_push(toks, src, opts, pos, done, "")
+            if name == "img" then
+              local alt = match(tag, '%salt%s*=%s*"([^"]+)"') or match(tag, "%salt%s*=%s*'([^']+)'")
+              local label = alt and ("[image: " .. alt .. "]") or "[image]"
+              if opts.edit then
+                toks[#toks].label = label
+              else
+                toks[#toks].text, toks[#toks].hl = label, HL_SINGLE["@markup.link"]
+              end
+            elseif html_styles[name] and byte(tag, 2) ~= 47 then
+              -- What it applies to, up to its end.
+              src_lower = src_lower or src:lower()
+              local from, to = find(src_lower, "</" .. name .. ">", done + 1, true)
+              if from then
+                inline_nested(toks, src, opts, done + 1, from - 1, html_styles[name])
+                inline_push(toks, src, opts, from, to, "")
+                done = to
+              end
             end
           end
         end
       end
-    elseif c == "&" then
+    elseif b == 38 then -- &
       local text, e = entity(src, pos)
       if text then
-        push(pos, e, text)
+        inline_push(toks, src, opts, pos, e, text)
         done = e
       end
-    elseif c == "[" then
-      if (opts.obsidian or opts.wiki) and src:byte(pos + 1) == 91 then
-        done = wiki_link(src, pos, false)
+    elseif b == 91 then -- [
+      if (opts.obsidian or opts.wiki) and byte(src, pos + 1) == 91 then
+        done = inline_wiki_link(toks, src, opts, pos, false)
       end
       if not done then
-        done = link(pos, pos)
+        done = inline_link(toks, src, opts, pos, pos)
       end
-    elseif c == "!" then
-      if (opts.obsidian or opts.wiki) and src:byte(pos + 1) == 91 and src:byte(pos + 2) == 91 then
-        done = wiki_link(src, pos, true)
-      else
-        done = src:sub(pos + 1, pos + 1) == "[" and link(pos, pos + 1) or nil
+    elseif b == 33 then -- !
+      if (opts.obsidian or opts.wiki) and byte(src, pos + 1) == 91 and byte(src, pos + 2) == 91 then
+        done = inline_wiki_link(toks, src, opts, pos, true)
+      elseif byte(src, pos + 1) == 91 then
+        done = inline_link(toks, src, opts, pos, pos + 1)
       end
-    elseif c == "#" and opts.obsidian then
+    elseif b == 35 and opts.obsidian then -- #
       local e = tag_end(src, pos)
       if e then
-        push(pos, pos, "")
-        push(pos + 1, e, "\194\160" .. src:sub(pos + 1, e) .. "\194\160", "DocviewTag")
+        inline_push(toks, src, opts, pos, pos, "")
+        inline_push(toks, src, opts, pos + 1, e, "\194\160" .. sub(src, pos + 1, e) .. "\194\160", HL_SINGLE["DocviewTag"])
         done = e
       end
-    elseif c == "*" or c == "_" or c == "~" then
-      local code = src:byte(pos)
+    elseif b == 42 or b == 95 or b == 126 then -- * _ ~
       local n = 1
-      while src:byte(pos + n) == code do
+      while byte(src, pos + n) == b do
         n = n + 1
       end
-      local before = pos > 1 and src:byte(pos - 1) or 32
-      local after = src:byte(pos + n) or 32
+      local before = pos > 1 and byte(src, pos - 1) or 32
+      local after = byte(src, pos + n) or 32
       local left = not space_byte(after) and (not punct_byte(after) or space_byte(before) or punct_byte(before))
       local right = not space_byte(before) and (not punct_byte(before) or space_byte(after) or punct_byte(after))
       local open, close = left, right
-      if c == "_" then
+      if b == 95 then
         open = left and (not right or punct_byte(before))
         close = right and (not left or punct_byte(after))
       end
+      d_top = d_top + 1
       -- `low` and `high` are the first and last marker still there for a closer (which
       -- takes them from the left) and an opener (which takes them from the right).
-      delims[#delims + 1] =
-        { c = c, n = n, low = #toks + 1, high = #toks + n, open = open, close = close }
+      local tlen = #toks
+      d_c[d_top], d_n[d_top], d_low[d_top], d_high[d_top], d_open[d_top], d_close[d_top] =
+        b, n, tlen + 1, tlen + n, open, close
+      if close then
+        has_closer = true
+      end
+      local ch = DELIM_CHAR[b]
       for i = pos, pos + n - 1 do
-        push(i, i)
+        inline_push(toks, src, opts, i, i, ch)
       end
       done = pos + n - 1
     end
-    if not done and pos <= #src then
-      push(pos, pos)
+    if not done then
+      inline_push(toks, src, opts, pos, pos)
       done = pos
     end
-    pos = (done or pos) + 1
+    pos = done + 1
   end
 
   -- Pair up the emphasis marks, innermost first.
-  local function opener_for(ci)
-    local closer = delims[ci]
-    for oi = ci - 1, 1, -1 do
-      local o = delims[oi]
-      if o.c == closer.c and o.open and o.low <= o.high then
-        local clash = (o.close or closer.open) and (o.n + closer.n) % 3 == 0 and (o.n % 3 ~= 0 or closer.n % 3 ~= 0)
-        if closer.c == "~" then
-          local n = o.high - o.low + 1
-          clash = n ~= closer.high - closer.low + 1 or n > 2 or (n == 1 and not opts.treesitter)
+  if has_closer then
+    local ts = opts.treesitter
+    for ci = d_base + 1, d_top do
+      while d_close[ci] and d_low[ci] <= d_high[ci] do
+        local oi = opener_for(d_base, ci, ts)
+        if not oi then
+          break
         end
-        if not clash then
-          return oi
+        local use = (d_high[oi] - d_low[oi] >= 1 and d_high[ci] - d_low[ci] >= 1) and 2 or 1
+        local hl = d_c[ci] == 126 and "@markup.strikethrough" or use == 2 and "@markup.strong" or "@markup.italic"
+        local from, to = d_high[oi] - use + 1, d_low[ci]
+        for i = from, from + use - 1 do
+          toks[i].text = ""
         end
+        for i = to, to + use - 1 do
+          toks[i].text = ""
+        end
+        for i = from + use, to - 1 do
+          add_hl(toks[i], hl)
+        end
+        for i = oi + 1, ci - 1 do
+          d_low[i] = d_high[i] + 1
+        end
+        d_high[oi], d_low[ci] = d_high[oi] - use, d_low[ci] + use
       end
     end
   end
-  for ci, closer in ipairs(delims) do
-    while closer.close and closer.low <= closer.high do
-      local oi = opener_for(ci)
-      if not oi then
-        break
-      end
-      local o = delims[oi]
-      local use = (o.high - o.low >= 1 and closer.high - closer.low >= 1) and 2 or 1
-      local hl = closer.c == "~" and "@markup.strikethrough" or use == 2 and "@markup.strong" or "@markup.italic"
-      local from, to = o.high - use + 1, closer.low
-      for i = from, from + use - 1 do
-        toks[i].text = ""
-      end
-      for i = to, to + use - 1 do
-        toks[i].text = ""
-      end
-      for i = from + use, to - 1 do
-        add_hl(toks[i], hl)
-      end
-      for i = oi + 1, ci - 1 do
-        delims[i].low = delims[i].high + 1
-      end
-      o.high, closer.low = o.high - use, closer.low + use
-    end
-  end
+  d_top = d_base
   return toks
 end
 
@@ -596,24 +965,32 @@ local function segments(src, opts, hl)
     return {}
   end
   if not has_inline(src, opts) then
-    return { { src, hl = hl and { hl } } }
+    return { { src, hl = hl and (HL_SINGLE[hl] or { hl }) or nil } }
   end
   local toks = M.inline(src, opts)
-  local segs = {}
-  for _, tok in ipairs(toks) do
+  local segs, sn = {}, 0
+  local ntoks = #toks
+  for i = 1, ntoks do
+    local tok = toks[i]
     if tok.text ~= "" then
       if hl then
         add_hl(tok, hl)
       end
-      segs[#segs + 1] = { tok.text, hl = tok.hl, url = tok.url }
+      sn = sn + 1
+      segs[sn] = { tok.text, hl = tok.hl, url = tok.url }
     end
   end
   local pool = opts.__pool
   if pool then
-    for _, tok in ipairs(toks) do
-      pool.n = pool.n + 1
-      pool[pool.n] = tok
+    local pn = pool.n
+    for i = 1, ntoks do
+      local tok = toks[i]
+      if tok.url == nil and tok.label == nil then
+        pn = pn + 1
+        pool[pn] = tok
+      end
     end
+    pool.n = pn
   end
   return segs
 end
@@ -622,20 +999,10 @@ end
 
 local function row_width(row)
   local w = 0
-  for _, seg in ipairs(row) do
-    w = w + width(seg[1])
+  for i = 1, #row do
+    w = w + width(row[i][1])
   end
   return w
-end
-
--- Adds text to a row, joining it to the last segment when that looks the same.
-local function add(row, text, like)
-  local last = row[#row]
-  if last and last.like == like and like then
-    last[1] = last[1] .. text
-  else
-    row[#row + 1] = { text, hl = like and like.hl, url = like and like.url, like = like }
-  end
 end
 
 -- Breaks segments into rows at most `max` wide, at spaces and between wide (CJK)
@@ -663,131 +1030,182 @@ function M._char_width_cache_size()
   return char_width_n
 end
 
--- Scratch lists for the word being assembled, used by one wrap call at a time (wrapping is
--- never re-entered) so words don't allocate a table each.
-local word, word_like, word_w = {}, {}, {}
+-- Scratch lists and state for wrapping, used by one wrap call at a time (wrapping is
+-- never re-entered). Decoupling tokenization from line breaking prevents LuaJIT side-trace
+-- explosion across nested loops.
+local a_kind, a_src, a_s, a_e, a_seg, a_w, cur_buf = {}, {}, {}, {}, {}, {}, {}
+local w_rows, w_row, w_used, w_max, w_src, w_longest
+local w_cur_like, w_cur_src, w_cur_s, w_cur_e, w_cur_n
 
-local function wrap(segs, max, src)
-  if max == math.huge then
-    -- Measuring a table cell: nothing can wrap, so the word/space state machine is wasted.
-    local simple = true
-    for _, seg in ipairs(segs) do
-      if seg[1]:find("[\n\t]") then
-        simple = false
-        break
-      end
-    end
-    if simple then
-      local row, longest = { src = src }, 0
-      for _, seg in ipairs(segs) do
-        local text = seg[1]
-        add(row, text, seg)
-        for run in text:gmatch("[^ ]+") do
-          local w = width(run)
-          if w > longest then
-            longest = w
-          end
-        end
-      end
-      return { row }, longest
-    end
+local function wrap_commit()
+  if w_cur_like == nil then
+    return
   end
-  local rows, row, used = {}, { src = src }, 0
-  local word_n, word_width = 0, 0
-  local space, space_at, longest = nil, nil, 0
+  local text = sub(w_cur_src, w_cur_s, w_cur_e)
+  if w_cur_n > 0 then
+    w_cur_n = w_cur_n + 1
+    cur_buf[w_cur_n] = text
+    text = concat(cur_buf, "", 1, w_cur_n)
+  end
+  if text == w_cur_like[1] then
+    w_row[#w_row + 1] = w_cur_like
+  else
+    w_row[#w_row + 1] = { text, hl = w_cur_like.hl, url = w_cur_like.url }
+  end
+  w_cur_like, w_cur_src, w_cur_n = nil, nil, 0
+end
 
-  local function newline()
-    rows[#rows + 1] = row
-    row, used = { src = src }, 0
-  end
-  local function flush()
-    if word_n == 0 then
+local function wrap_append_slice(src_str, s, e, like)
+  if like == w_cur_like then
+    if w_cur_src == src_str and w_cur_e + 1 == s then
+      w_cur_e = e
       return
     end
-    if word_width > longest then
-      longest = word_width
+    w_cur_n = w_cur_n + 1
+    cur_buf[w_cur_n] = sub(w_cur_src, w_cur_s, w_cur_e)
+    w_cur_src, w_cur_s, w_cur_e = src_str, s, e
+  else
+    if w_cur_like ~= nil then
+      wrap_commit()
     end
-    local gap = space and used > 0 and (space == " " and 1 or width(space)) or 0
-    if used > 0 and used + gap + word_width > max then
-      newline()
-      gap = 0
+    w_cur_like, w_cur_src, w_cur_s, w_cur_e, w_cur_n = like, src_str, s, e, 0
+  end
+end
+
+local function wrap_newline()
+  wrap_commit()
+  w_rows[#w_rows + 1] = w_row
+  w_row, w_used = { src = w_src }, 0
+end
+
+local function wrap_cut_word(src_str, s, e, like)
+  local i = s
+  while i <= e do
+    local b = byte(src_str, i)
+    local len = 1
+    if b >= 0xC0 and b < 0xE0 then
+      len = 2
+    elseif b >= 0xE0 and b < 0xF0 then
+      len = 3
+    elseif b >= 0xF0 then
+      len = 4
     end
-    if gap > 0 then
-      local last = row[#row]
-      if last and last.like == space_at then
-        last[1] = last[1] .. space
+    if i + len - 1 > e then
+      len = 1
+    end
+    local cw = (len == 1 and b >= 32 and b < 127) and 1 or char_width(sub(src_str, i, i + len - 1))
+    if w_used > 0 and w_used + cw > w_max then
+      wrap_newline()
+    end
+    wrap_append_slice(src_str, i, i + len - 1, like)
+    w_used = w_used + cw
+    i = i + len
+  end
+end
+
+local function wrap_flush_range(ws, we, word_width, space_idx)
+  if word_width > w_longest then
+    w_longest = word_width
+  end
+  local gap = (space_idx > 0 and w_used > 0) and a_w[space_idx] or 0
+  if w_used > 0 and w_used + gap + word_width > w_max then
+    wrap_newline()
+    gap = 0
+  end
+  if gap > 0 then
+    wrap_append_slice(a_src[space_idx], a_s[space_idx], a_e[space_idx], a_seg[space_idx])
+    w_used = w_used + gap
+  end
+  for k = ws, we do
+    local w = a_w[k]
+    if w_used + w <= w_max then
+      wrap_append_slice(a_src[k], a_s[k], a_e[k], a_seg[k])
+      w_used = w_used + w
+    else
+      wrap_cut_word(a_src[k], a_s[k], a_e[k], a_seg[k])
+    end
+  end
+end
+
+local function wrap_unbounded(segs, src)
+  local nsegs = #segs
+  local longest = 0
+  for s = 1, nsegs do
+    local text = segs[s][1]
+    local tn, i = #text, 1
+    while i <= tn do
+      local b = byte(text, i)
+      if b == 10 or b == 9 then
+        return nil
+      elseif b == 32 then
+        i = i + 1
       else
-        row[#row + 1] = { space, hl = space_at.hl, url = space_at.url, like = space_at }
-      end
-      used = used + gap
-    end
-    for k = 1, word_n do
-      local text, like, w = word[k], word_like[k], word_w[k]
-      if used + w <= max then
-        local last = row[#row]
-        if last and last.like == like then
-          last[1] = last[1] .. text
-        else
-          row[#row + 1] = { text, hl = like.hl, url = like.url, like = like }
+        local start, nonascii = i, false
+        while i <= tn do
+          local c = byte(text, i)
+          if c == 32 then
+            break
+          elseif c == 10 or c == 9 then
+            return nil
+          elseif c >= 128 then
+            nonascii = true
+          end
+          i = i + 1
         end
-        used = used + w
-      else
-        -- A word too long for the line: cut it between characters.
-        local i, n = 1, #text
-        while i <= n do
-          local b = text:byte(i)
-          local len = 1
-          if b >= 0xC0 and b < 0xE0 then
-            len = 2
-          elseif b >= 0xE0 and b < 0xF0 then
-            len = 3
-          elseif b >= 0xF0 then
-            len = 4
-          end
-          if i + len - 1 > n then
-            len = 1
-          end
-          local char = text:sub(i, i + len - 1)
-          local cw = char_width(char)
-          if used > 0 and used + cw > max then
-            newline()
-          end
-          add(row, char, like)
-          used = used + cw
-          i = i + len
+        local rw = nonascii and width(sub(text, start, i - 1)) or (i - start)
+        if rw > longest then
+          longest = rw
         end
       end
     end
-    word_n, word_width, space, space_at = 0, 0, nil, nil
+  end
+  local row = { src = src }
+  for s = 1, nsegs do
+    row[s] = segs[s]
+  end
+  return { row }, longest
+end
+
+local function wrap(segs, limit, src)
+  local nsegs = #segs
+  if limit == math.huge then
+    -- Measuring a table cell: nothing can wrap, so the word/space state machine is wasted.
+    local rows, longest = wrap_unbounded(segs, src)
+    if rows then
+      return rows, longest
+    end
   end
 
-  for _, seg in ipairs(segs) do
+  -- Pass 1: tokenize segments into flat atom arrays (no line-breaking branches).
+  local an = 0
+  for s = 1, nsegs do
+    local seg = segs[s]
     local text = seg[1]
-    if text:find("\t", 1, true) then
-      text = (text:gsub("\t", "    "))
+    if find(text, "\t", 1, true) then
+      text = gsub(text, "\t", "    ")
     end
     local n, pos = #text, 1
     while pos <= n do
-      local b = text:byte(pos)
+      local b = byte(text, pos)
       if b == 10 then
-        flush()
-        newline()
-        space, space_at, pos = nil, nil, pos + 1
+        an = an + 1
+        a_kind[an] = 3
+        pos = pos + 1
       elseif b == 32 then
-        flush()
         local e = pos + 1
-        while e <= n and text:byte(e) == 32 do
-          e = e + 1
+        if e <= n and byte(text, e) == 32 then
+          repeat
+            e = e + 1
+          until e > n or byte(text, e) ~= 32
         end
-        if not space then
-          space, space_at = e - pos == 1 and " " or text:sub(pos, e - 1), seg
-        end
+        an = an + 1
+        a_kind[an], a_src[an], a_s[an], a_e[an], a_seg[an], a_w[an] = 2, text, pos, e - 1, seg, e - pos
         pos = e
       else
         -- The run up to the next space or newline, and what it holds.
         local start, at, nonascii, wide = pos, pos, false, false
         while at <= n do
-          local c = text:byte(at)
+          local c = byte(text, at)
           if c == 32 or c == 10 then
             break
           end
@@ -799,18 +1217,15 @@ local function wrap(segs, max, src)
           end
           at = at + 1
         end
-        local run = text:sub(start, at - 1)
         pos = at
         if not nonascii then
-          local rw = #run
-          word_n = word_n + 1
-          word[word_n], word_like[word_n], word_w[word_n] = run, seg, rw
-          word_width = word_width + rw
+          an = an + 1
+          a_kind[an], a_src[an], a_s[an], a_e[an], a_seg[an], a_w[an] = 1, text, start, at - 1, seg, at - start
         elseif wide then
           -- May hold wide characters, which can be broken between.
-          local i, rn = 1, #run
+          local i, rn = start, at - 1
           while i <= rn do
-            local c = run:byte(i)
+            local c = byte(text, i)
             local len = 1
             if c >= 0xC0 and c < 0xE0 then
               len = 2
@@ -822,32 +1237,74 @@ local function wrap(segs, max, src)
             if i + len - 1 > rn then
               len = 1
             end
-            local char = run:sub(i, i + len - 1)
-            local cw = char_width(char)
-            local b2, b3 = run:byte(i + 1), run:byte(i + 2)
+            local cw = (len == 1 and c >= 32 and c < 127) and 1 or char_width(sub(text, i, i + len - 1))
+            local b2, b3 = byte(text, i + 1), byte(text, i + 2)
             -- Closing punctuation stays with the text before it.
             local no_break = (c == 0xE3 and b2 == 0x80 and (b3 == 0x81 or b3 == 0x82))
               or (c == 0xEF and b2 == 0xBC)
-            if cw > 1 and not no_break then
-              flush()
-            end
-            word_n = word_n + 1
-            word[word_n], word_like[word_n], word_w[word_n] = char, seg, cw
-            word_width = word_width + cw
+            an = an + 1
+            a_kind[an] = (cw > 1 and not no_break) and 4 or 1
+            a_src[an], a_s[an], a_e[an], a_seg[an], a_w[an] = text, i, i + len - 1, seg, cw
             i = i + len
           end
         else
-          local rw = width(run)
-          word_n = word_n + 1
-          word[word_n], word_like[word_n], word_w[word_n] = run, seg, rw
-          word_width = word_width + rw
+          local rw = width(sub(text, start, at - 1))
+          an = an + 1
+          a_kind[an], a_src[an], a_s[an], a_e[an], a_seg[an], a_w[an] = 1, text, start, at - 1, seg, rw
         end
       end
     end
   end
-  flush()
-  if #row > 0 or #rows == 0 then
-    newline()
+
+  -- Pass 2: break flat atoms into rows.
+  w_rows, w_row, w_used, w_max, w_src, w_longest = {}, { src = src }, 0, limit, src, 0
+  w_cur_like, w_cur_src, w_cur_n = nil, nil, 0
+  local word_start, word_width, space_idx = 0, 0, 0
+
+  for i = 1, an do
+    local k = a_kind[i]
+    if k == 1 then
+      if word_start == 0 then
+        word_start = i
+      end
+      word_width = word_width + a_w[i]
+    elseif k == 2 then
+      if word_start > 0 then
+        wrap_flush_range(word_start, i - 1, word_width, space_idx)
+        word_start, word_width, space_idx = 0, 0, 0
+      end
+      if space_idx == 0 then
+        space_idx = i
+      end
+    elseif k == 3 then
+      if word_start > 0 then
+        wrap_flush_range(word_start, i - 1, word_width, space_idx)
+        word_start, word_width = 0, 0
+      end
+      wrap_newline()
+      space_idx = 0
+    else -- k == 4: wide char break before
+      if word_start > 0 then
+        wrap_flush_range(word_start, i - 1, word_width, space_idx)
+        space_idx = 0
+      end
+      word_start, word_width = i, a_w[i]
+    end
+  end
+  if word_start > 0 then
+    wrap_flush_range(word_start, an, word_width, space_idx)
+  end
+  wrap_commit()
+  if #w_row > 0 or #w_rows == 0 then
+    w_rows[#w_rows + 1] = w_row
+  end
+  local rows, longest = w_rows, w_longest
+  w_rows, w_row, w_cur_like, w_cur_src = nil, nil, nil, nil
+  for i = 1, an do
+    a_src[i], a_seg[i] = nil, nil
+  end
+  for i = 1, #cur_buf do
+    cur_buf[i] = nil
   end
   return rows, longest
 end
@@ -856,52 +1313,136 @@ end
 
 -- Positions of the column dividers of a pipe table's row; an escaped \| is text.
 function M.pipes(line)
-  local found, pos = {}, 1
-  while true do
-    pos = line:find("[\\|]", pos)
-    if not pos then
-      return found
-    end
-    if line:sub(pos, pos) == "|" then
-      found[#found + 1] = pos
+  local found, fn = {}, 0
+  local pos, n = 1, #line
+  while pos <= n do
+    local b = byte(line, pos)
+    if b == 124 then -- |
+      fn = fn + 1
+      found[fn] = pos
       pos = pos + 1
-    else
+    elseif b == 92 then -- \
       pos = pos + 2
+    else
+      pos = pos + 1
     end
   end
+  return found
+end
+
+local function has_unescaped_pipe(line)
+  local pos, n = 1, #line
+  while pos <= n do
+    local b = byte(line, pos)
+    if b == 124 then
+      return true
+    elseif b == 92 then
+      pos = pos + 2
+    else
+      pos = pos + 1
+    end
+  end
+  return false
 end
 
 --- Whether `line` separates a pipe table's header from its rows.
 function M.is_separator(line)
-  return line:find("|", 1, true) ~= nil and line:find("%-") ~= nil and line:match("^[%s:|%-]+$") ~= nil
+  local n = #line
+  if n == 0 then
+    return false
+  end
+  local has_pipe, has_dash = false, false
+  for i = 1, n do
+    local b = byte(line, i)
+    if b == 124 then -- |
+      has_pipe = true
+    elseif b == 45 then -- -
+      has_dash = true
+    elseif b ~= 58 and not space_byte(b) then
+      return false
+    end
+  end
+  return has_pipe and has_dash
 end
 
 --- The cells of a pipe table's row as `{ first, last }` byte ranges, without the dividers.
-function M.pipe_cells(line)
-  local bounds = M.pipes(line)
-  local cells = {}
-  if not line:match("^%s*|") then
-    table.insert(bounds, 1, 0)
+function M.pipe_cells(line, pipes)
+  local bounds = pipes or M.pipes(line)
+  local nb, n = #bounds, #line
+  local a = 1
+  while a <= n and space_byte(byte(line, a)) do
+    a = a + 1
   end
-  if not line:match("|%s*$") or bounds[#bounds] ~= #line:match("^(.-)%s*$") then
-    bounds[#bounds + 1] = #line + 1
+  local b = n
+  while b >= a and space_byte(byte(line, b)) do
+    b = b - 1
   end
-  for i = 1, #bounds - 1 do
-    cells[i] = { bounds[i] + 1, bounds[i + 1] - 1 }
+  local cells, cn = {}, 0
+  local prev, start_i
+  if a > n or byte(line, a) ~= 124 or nb == 0 then
+    prev, start_i = 0, 1
+  else
+    prev, start_i = bounds[1], 2
+  end
+  for i = start_i, nb do
+    local cur = bounds[i]
+    cn = cn + 1
+    cells[cn] = { prev + 1, cur - 1 }
+    prev = cur
+  end
+  if b < a or byte(line, b) ~= 124 or nb == 0 or bounds[nb] ~= b then
+    cn = cn + 1
+    cells[cn] = { prev + 1, n }
   end
   return cells
 end
 
 local function alignment(dashes)
-  local l, r = dashes:match("^%s*:") ~= nil, dashes:match(":%s*$") ~= nil
+  local n = #dashes
+  local a = 1
+  while a <= n and space_byte(byte(dashes, a)) do
+    a = a + 1
+  end
+  local b = n
+  while b >= a and space_byte(byte(dashes, b)) do
+    b = b - 1
+  end
+  local l = a <= n and byte(dashes, a) == 58
+  local r = b >= a and byte(dashes, b) == 58
   return l and r and "center" or r and "right" or "left"
 end
 
 --- How columns are aligned, from the separator under a pipe table's header.
 function M.pipe_aligns(separator)
-  return vim.tbl_map(function(cell)
-    return alignment(separator:sub(cell[1], cell[2]))
-  end, M.pipe_cells(separator))
+  local cells = M.pipe_cells(separator)
+  local aligns = {}
+  for i = 1, #cells do
+    local cell = cells[i]
+    aligns[i] = alignment(sub(separator, cell[1], cell[2]))
+  end
+  return aligns
+end
+
+local function pipe_member(line, header)
+  if not line or not find(line, "|", 1, true) or not has_unescaped_pipe(line) then
+    return false
+  end
+  if header then
+    return true
+  end
+  local n = #line
+  local a = 1
+  while a <= n and space_byte(byte(line, a)) do
+    a = a + 1
+  end
+  if a > n or byte(line, a) ~= 124 then
+    return false
+  end
+  local b = n
+  while b >= a and space_byte(byte(line, b)) do
+    b = b - 1
+  end
+  return b > a and byte(line, b) == 124
 end
 
 --- The last line of the pipe table starting at `first`, and whether it has a header; nil
@@ -909,19 +1450,21 @@ end
 --- tables) count when both ends are pipes.
 function M.pipe_table(lines, first)
   local line = lines[first]
-  if not line:find("|", 1, true) or #M.pipes(line) == 0 then
+  if not find(line, "|", 1, true) then
     return
   end
-  local header = lines[first + 1] ~= nil and M.is_separator(lines[first + 1])
-    and #M.pipe_cells(lines[first + 1]) == #M.pipe_cells(lines[first])
-  local function member(line)
-    return line and #M.pipes(line) > 0 and (header or line:match("^%s*|.*|%s*$") ~= nil)
+  local pipes1 = M.pipes(line)
+  if #pipes1 == 0 then
+    return
   end
-  if not member(lines[first]) then
+  local next_line = lines[first + 1]
+  local header = next_line ~= nil and M.is_separator(next_line)
+    and #M.pipe_cells(next_line) == #M.pipe_cells(line, pipes1)
+  if not header and not pipe_member(line, false) then
     return
   end
   local last = first
-  while member(lines[last + 1]) do
+  while pipe_member(lines[last + 1], header) do
     last = last + 1
   end
   return last, header
@@ -1032,11 +1575,31 @@ function M.grid(lines)
   return out, plain
 end
 
+local function share_grow(widths, limit, left)
+  local n = #widths
+  while left > 0 do
+    local pick
+    for c = 1, n do
+      local w = widths[c]
+      if w < limit[c] and (not pick or w < widths[pick]) then
+        pick = c
+      end
+    end
+    if not pick then
+      return left
+    end
+    widths[pick], left = widths[pick] + 1, left - 1
+  end
+  return left
+end
+
 -- How wide columns get, sharing `avail`: what fits stays as wide as its text, and the rest
 -- share what is left, without breaking words while there is room for them.
 local function share(natural, words, avail)
+  local n = #natural
   local widths, total = {}, 0
-  for c, w in ipairs(natural) do
+  for c = 1, n do
+    local w = natural[c]
     total = total + w
     widths[c] = w
   end
@@ -1044,131 +1607,206 @@ local function share(natural, words, avail)
     return widths
   end
   local left = avail
-  for c in ipairs(natural) do
-    widths[c] = math.min(natural[c], 3)
-    left = left - widths[c]
-  end
-  local function grow(limit)
-    while left > 0 do
-      local pick
-      for c, w in ipairs(widths) do
-        if w < limit[c] and (not pick or w < widths[pick]) then
-          pick = c
-        end
-      end
-      if not pick then
-        return
-      end
-      widths[pick], left = widths[pick] + 1, left - 1
-    end
+  for c = 1, n do
+    local w = min(natural[c], 3)
+    widths[c] = w
+    left = left - w
   end
   local limit = {}
   for c = 1, #words do
-    limit[c] = math.min(words[c], 24)
+    limit[c] = min(words[c], 24)
   end
-  grow(limit)
-  grow(natural)
+  left = share_grow(widths, limit, left)
+  share_grow(widths, natural, left)
   return widths
 end
 
--- Draws a table. `rows[r][c]` is a function giving a cell's rows of segments at a width, and
--- its widest unbreakable piece; `head` is how many rows are the header.
-local function draw_table(rows, aligns, head, max, srcs)
+local rule_parts = {}
+local function table_rule(out, widths, n, chars, src)
+  local ch = chars[2]
+  for c = 1, n do
+    rule_parts[c] = rep_rule(ch, widths[c] + 2)
+  end
+  out[#out + 1] = { { chars[1] .. concat(rule_parts, chars[3], 1, n) .. chars[4], hl = BORDER_HL }, src = src }
+end
+
+local function measure_content(content)
+  local nc = #content
+  if nc == 1 then
+    local w = row_width(content[1])
+    return w > 1 and w or 1, w
+  end
+  local widest, rws = 1, {}
+  for j = 1, nc do
+    local w = row_width(content[j])
+    rws[j] = w
+    if w > widest then
+      widest = w
+    end
+  end
+  return widest, rws
+end
+
+-- Draws a table. `rows[r][c]` is either a `{ segs, src }` pair (pipe cells) or a function
+-- giving a cell's rows of segments at a width, and its widest unbreakable piece; `head` is
+-- how many rows are the header.
+local function draw_table(rows, aligns, head, limit, srcs)
+  local nrows = #rows
   local n = 0
-  for _, cells in ipairs(rows) do
-    n = math.max(n, #cells)
+  for r = 1, nrows do
+    local nc = #rows[r]
+    if nc > n then
+      n = nc
+    end
   end
   local natural, words, measured = {}, {}, {}
   for c = 1, n do
     natural[c], words[c] = 1, 1
   end
-  for r, cells in ipairs(rows) do
-    measured[r] = {}
+  for r = 1, nrows do
+    local cells = rows[r]
+    local mr = {}
+    measured[r] = mr
     for c = 1, n do
-      if cells[c] then
-        local content, longest = cells[c](math.huge)
-        words[c] = math.max(words[c], longest or 0)
-        local widest = 1
-        for _, row in ipairs(content) do
-          widest = math.max(widest, row_width(row))
+      local cell = cells[c]
+      if cell then
+        local content, longest
+        if type(cell) == "function" then
+          content, longest = cell(math.huge)
+        else
+          content, longest = wrap(cell[1], math.huge, cell[2])
         end
-        natural[c] = math.max(natural[c], widest)
-        measured[r][c] = { content, widest }
+        if longest and longest > words[c] then
+          words[c] = longest
+        end
+        local widest, rws = measure_content(content)
+        if widest > natural[c] then
+          natural[c] = widest
+        end
+        mr[c] = { content, widest, rws }
       end
     end
   end
-  local widths = share(natural, words, max - 3 * n - 1)
+  local widths = share(natural, words, limit - 3 * n - 1)
 
   local out = {}
-  local function rule(chars, src)
-    local parts = {}
-    for c, w in ipairs(widths) do
-      parts[c] = chars[2]:rep(w + 2)
-    end
-    out[#out + 1] = { { chars[1] .. table.concat(parts, chars[3]) .. chars[4], hl = { BORDER } }, src = src }
-  end
-
-  local drawn, tall = {}, false
-  for r, cells in ipairs(rows) do
-    local height, contents = 1, {}
+  local drawn, drawn_w, tall, any_wrapped = {}, {}, false, false
+  for r = 1, nrows do
+    local cells = rows[r]
+    local mr = measured[r]
+    local height, contents, cws = 1, {}, {}
     for c = 1, n do
-      local measured_cell = measured[r][c]
-      if cells[c] and not (measured_cell and widths[c] >= measured_cell[2]) then
-        contents[c] = cells[c](widths[c])
-      else
-        contents[c] = measured_cell and measured_cell[1] or {}
+      local cell = cells[c]
+      local measured_cell = mr[c]
+      local content, rws
+      if cell and not (measured_cell and widths[c] >= measured_cell[2]) then
+        if type(cell) == "function" then
+          content = cell(widths[c])
+        else
+          content = wrap(cell[1], widths[c], cell[2])
+        end
+        local _, ws = measure_content(content)
+        rws = ws
+        any_wrapped = true
+      elseif measured_cell then
+        content, rws = measured_cell[1], measured_cell[3]
       end
-      height = math.max(height, #contents[c])
+      contents[c], cws[c] = content, rws
+      if content and #content > height then
+        height = #content
+      end
     end
     drawn[r] = { contents = contents, height = height }
+    drawn_w[r] = cws
     -- Rows of several lines need something between them to tell them apart.
     tall = tall or (height > 1 and r > head)
   end
   -- Wrapped at words, text may not need all of its column.
-  for c = 1, n do
-    widths[c] = 1
-    for _, d in ipairs(drawn) do
-      for _, row in ipairs(d.contents[c]) do
-        widths[c] = math.max(widths[c], row_width(row))
+  if any_wrapped then
+    for c = 1, n do
+      local best = 1
+      for r = 1, nrows do
+        local rws = drawn_w[r][c]
+        if rws then
+          if type(rws) == "number" then
+            if rws > best then
+              best = rws
+            end
+          else
+            for j = 1, #rws do
+              if rws[j] > best then
+                best = rws[j]
+              end
+            end
+          end
+        end
       end
+      widths[c] = best
     end
   end
 
-  rule({ "╭", "─", "┬", "╮" }, srcs[1])
-  for r, d in ipairs(drawn) do
+  local head_strong = HL_SINGLE["@markup.strong"]
+  table_rule(out, widths, n, RULE_TOP, srcs[1])
+  for r = 1, nrows do
+    local d = drawn[r]
+    local cws = drawn_w[r]
+    local rsrc = srcs[r]
+    local is_head = r <= head
     for h = 1, d.height do
-      local line = { { "│ ", hl = { BORDER } }, src = srcs[r] }
+      local line = { SEG_LEFT_BORDER, src = rsrc }
+      local ln = 1
       for c = 1, n do
-        local content = d.contents[c][h] or {}
-        local gap = math.max(0, widths[c] - row_width(content))
-        local before = aligns[c] == "right" and gap or aligns[c] == "center" and math.floor(gap / 2) or 0
-        line[#line + 1] = { (" "):rep(before) }
-        for _, seg in ipairs(content) do
-          if r <= head then
-            local hl = { "@markup.strong" }
-            local extra = seg.hl
-            if extra then
-              for k = 1, #extra do
-                hl[#hl + 1] = extra[k]
+        local cell_rows = d.contents[c]
+        local content = cell_rows and cell_rows[h]
+        local rws = cws[c]
+        local cw = 0
+        if content and rws then
+          cw = type(rws) == "number" and (h == 1 and rws or 0) or (rws[h] or 0)
+        end
+        local gap = widths[c] - cw
+        if gap < 0 then
+          gap = 0
+        end
+        local al = aligns[c]
+        local before = al == "right" and gap or al == "center" and floor(gap / 2) or 0
+        ln = ln + 1
+        line[ln] = space_seg(before)
+        if content then
+          for s = 1, #content do
+            local seg = content[s]
+            ln = ln + 1
+            if is_head then
+              local extra = seg.hl
+              local hl
+              if not extra or extra == EMPTY_HL then
+                hl = head_strong
+              else
+                hl = { "@markup.strong" }
+                for k = 1, #extra do
+                  hl[k + 1] = extra[k]
+                end
               end
+              line[ln] = { seg[1], hl = hl, url = seg.url }
+            else
+              line[ln] = seg
             end
-            line[#line + 1] = { seg[1], hl = hl, url = seg.url }
-          else
-            line[#line + 1] = seg
           end
         end
-        line[#line + 1] = { (" "):rep(gap - before) }
-        line[#line + 1] = { c < n and " │ " or " │", hl = { BORDER } }
+        local after = gap - before
+        ln = ln + 1
+        line[ln] = space_seg(after)
+        ln = ln + 1
+        line[ln] = c < n and SEG_MID_BORDER or SEG_RIGHT_BORDER
       end
       out[#out + 1] = line
     end
-    if r == head and r < #drawn then
-      rule(tall and { "╞", "═", "╪", "╡" } or { "├", "─", "┼", "┤" }, srcs[r])
-    elseif r < #drawn and tall and r > head then
-      rule({ "├", "─", "┼", "┤" }, srcs[r])
+    if r == head and r < nrows then
+      table_rule(out, widths, n, tall and RULE_HEAD_TALL or RULE_MID, rsrc)
+    elseif r < nrows and tall and r > head then
+      table_rule(out, widths, n, RULE_MID, rsrc)
     end
   end
-  rule({ "╰", "─", "┴", "╯" }, srcs[#srcs])
+  table_rule(out, widths, n, RULE_BOT, srcs[#srcs])
   return out
 end
 
@@ -1204,40 +1842,108 @@ M.is_rule = is_rule
 -- The marker of a list item or footnote: its indentation, the marker, and where its text
 -- starts.
 local function list_marker(line)
-  local first = first_byte(line)
-  if not first or not (first == 45 or first == 42 or first == 43 or first == 40
-    or (first >= 48 and first <= 57) or (first >= 65 and first <= 90) or (first >= 97 and first <= 122)) then
+  local n = #line
+  local ind = 0
+  while ind < 3 and byte(line, ind + 1) == 32 do
+    ind = ind + 1
+  end
+  local p = ind + 1
+  if p > n then
     return
   end
-  local indent, marker, gap = line:match("^( ? ? ?)([%-*+])(%s+)%S")
-  if not marker then
-    indent, marker, gap = line:match("^( ? ? ?)(%(?%w+[.)])(%s+)%S")
-    -- Numbers, single letters and roman numerals; "Mr. Smith" and "e.g. this" are text.
-    local id = marker and marker:match("%w+")
-    if not id or not (id:match("^%d+$") and #id < 10 or id:match("^%a$") or id:match("^[ivxlc]+$")) then
-      marker = line:match("^ ? ? ?([%-*+])%s*$")
-      indent, gap = "", " "
-      if not marker then
-        return
+  local b = byte(line, p)
+  if b == 45 or b == 42 or b == 43 then -- - * +
+    local g = p + 1
+    while g <= n and space_byte(byte(line, g)) do
+      g = g + 1
+    end
+    local marker = b == 45 and "-" or (b == 42 and "*" or "+")
+    if g > p + 1 and g <= n then
+      return marker, ind + 1 + min(g - p - 1, 4)
+    elseif g > n then
+      return marker, 2
+    end
+    return
+  end
+  local id_start = b == 40 and (p + 1) or p
+  if id_start > n then
+    return
+  end
+  local j = id_start
+  local all_digit, all_roman = true, true
+  while j <= n do
+    local c = byte(line, j)
+    if c >= 48 and c <= 57 then
+      all_roman = false
+      j = j + 1
+    elseif (c >= 65 and c <= 90) or (c >= 97 and c <= 122) then
+      all_digit = false
+      if c ~= 105 and c ~= 118 and c ~= 120 and c ~= 108 and c ~= 99 then
+        all_roman = false
       end
+      j = j + 1
+    else
+      break
     end
   end
-  return marker, #indent + #marker + math.min(#gap, 4)
+  local id_len = j - id_start
+  if id_len == 0 then
+    return
+  end
+  local sep = byte(line, j)
+  if sep ~= 46 and sep ~= 41 then -- . or )
+    return
+  end
+  local g = j + 1
+  while g <= n and space_byte(byte(line, g)) do
+    g = g + 1
+  end
+  if g == j + 1 or g > n then
+    return
+  end
+  local ok = (all_digit and id_len < 10) or all_roman
+    or (id_len == 1 and not all_digit)
+  if not ok then
+    return
+  end
+  return sub(line, p, j), ind + (j - p + 1) + min(g - j - 1, 4)
 end
 
 local function fence_of(line)
-  local first = first_byte(line)
-  if first ~= 96 and first ~= 126 then
+  local i, n = 1, #line
+  while i <= n do
+    local c = byte(line, i)
+    if c ~= 32 and c ~= 9 then
+      break
+    end
+    i = i + 1
+  end
+  local b = byte(line, i)
+  if b ~= 96 and b ~= 126 then
     return
   end
-  return line:match("^%s*(```+)[^`]*$") or line:match("^%s*(~~~+)")
+  local j = i + 1
+  while j <= n and byte(line, j) == b do
+    j = j + 1
+  end
+  if j - i < 3 then
+    return
+  end
+  if b == 96 and find(line, "`", j, true) then
+    return
+  end
+  return sub(line, i, j - 1)
 end
 M.fence_of = fence_of
 
 -- Puts `first` before the first row and `rest` before the others.
 local function prefixed(rows, first, rest)
-  for i, row in ipairs(rows) do
-    table.insert(row, 1, { i == 1 and first[1] or rest[1], hl = (i == 1 and first or rest).hl })
+  for i = 1, #rows do
+    local row = rows[i]
+    for j = #row, 1, -1 do
+      row[j + 1] = row[j]
+    end
+    row[1] = i == 1 and first or rest
   end
   return rows
 end
@@ -1612,7 +2318,7 @@ local function property_rows(lines, last, src, max)
         if k > 1 then
           segs[#segs + 1] = { "  " }
         end
-        segs[#segs + 1] = { unquote(item), hl = { "DocviewPropertyValue" } }
+        segs[#segs + 1] = { item, hl = { "DocviewPropertyValue" } }
       end
       local wrapped = wrap(segs, math.max(4, value_width), src)
       for k, row in ipairs(wrapped) do
@@ -1641,21 +2347,31 @@ local function callout_of(line)
   return kind, fold, rest
 end
 
-local function heading(text, level, max, src, opts)
-  local hl = ("@markup.heading.%d.markdown"):format(level)
+local function heading(text, level, limit, src, opts)
+  local hl = HEADING_HL[level] or ("@markup.heading.%d.markdown"):format(level)
   local segs = segments(text, opts, hl)
   if opts.obsidian and level <= 2 then
-    for _, seg in ipairs(segs) do
-      seg.hl[#seg.hl + 1] = "DocviewHeadingBold"
+    local base_hl = HL_SINGLE[hl]
+    local bold_hl = HL_HEADING_BOLD[level]
+    for i = 1, #segs do
+      local seg = segs[i]
+      if seg.hl == base_hl then
+        seg.hl = bold_hl
+      else
+        add_hl(seg, "DocviewHeadingBold")
+      end
     end
   end
-  local rows = wrap(segs, math.min(max, opts.prose), src)
+  local rows = wrap(segs, min(limit, opts.prose), src)
   if level <= 2 then
     local w = 0
-    for _, row in ipairs(rows) do
-      w = math.max(w, row_width(row))
+    for i = 1, #rows do
+      local rw = row_width(rows[i])
+      if rw > w then
+        w = rw
+      end
     end
-    rows[#rows + 1] = { { (level == 1 and "━" or "─"):rep(w), hl = { hl } }, src = src }
+    rows[#rows + 1] = { { rep_rule(level == 1 and "━" or "─", w), hl = HL_SINGLE[hl] or { hl } }, src = src }
   end
   rows[1].heading = true
   return rows
@@ -1751,256 +2467,406 @@ local function grid_rows(lines, base, max, opts)
   return draw_table(rows, aligns, head, max, srcs)
 end
 
-local function pipe_rows(lines, header, base, max, opts)
+local function pipe_rows(lines, first, last, header, base, limit, opts)
   local rows, srcs, aligns = {}, {}, {}
-  for r, line in ipairs(lines) do
-    if header and r == 2 then
+  local rn = 0
+  for r = first, last do
+    local line = lines[r]
+    if header and r == first + 1 then
       aligns = M.pipe_aligns(line)
     else
+      local pcells = M.pipe_cells(line)
       local cells = {}
-      for c, cell in ipairs(M.pipe_cells(line)) do
-        local segs = segments(vim.trim(line:sub(cell[1], cell[2])), opts)
-        cells[c] = function(w)
-          return wrap(segs, w, base + r)
-        end
+      local rsrc = base + r
+      for c = 1, #pcells do
+        local cell = pcells[c]
+        local segs = segments(trim_ws(sub(line, cell[1], cell[2])), opts)
+        cells[c] = { segs, rsrc }
       end
-      rows[#rows + 1], srcs[#srcs + 1] = cells, base + r
+      rn = rn + 1
+      rows[rn], srcs[rn] = cells, rsrc
     end
   end
   -- Pandoc gives a table without a header an empty one.
-  if header and lines[1]:match("^[%s|]*$") and #rows > 1 then
+  if header and match(lines[first], "^[%s|]*$") and rn > 1 then
     table.remove(rows, 1)
     table.remove(srcs, 1)
     header = false
   end
-  return draw_table(rows, aligns, header and 1 or 0, max, srcs)
+  return draw_table(rows, aligns, header and 1 or 0, limit, srcs)
 end
 
--- Lays out `lines`, which follow line `base` of the document, at most `max` wide. The second
--- result is the widest piece that can't be broken.
-function blocks(lines, base, max, opts, depth, top)
-  depth = depth or 0
-  local out, longest, i = {}, 0, 1
-  local function put(rows, unbreakable)
-    local n = #out
-    for k = 1, #rows do
-      out[n + k] = rows[k]
-    end
-    longest = math.max(longest, unbreakable or 0)
+local function is_blank(line)
+  if line == nil then
+    return true
   end
-  local function blank(line)
-    if line == nil then
-      return true
-    end
-    local b = line:byte(1)
-    if b == nil then
-      return true
-    end
-    if b ~= 32 and b ~= 9 and b ~= 11 and b ~= 12 and b ~= 13 then
+  local b = byte(line, 1)
+  if b == nil then
+    return true
+  end
+  if b ~= 32 and b ~= 9 and b ~= 11 and b ~= 12 and b ~= 13 then
+    return false
+  end
+  for i = 2, #line do
+    if not space_byte(byte(line, i)) then
       return false
     end
-    return line:match("^%s*$") ~= nil
   end
-  local function strip(line)
-    local b = line:byte(1)
-    if b == 32 or b == 9 or b == 11 or b == 12 or b == 13 then
-      return (line:gsub("^%s+", ""))
+  return true
+end
+
+local function strip_lead(line)
+  local b = byte(line, 1)
+  if b == 32 or b == 9 or b == 11 or b == 12 or b == 13 then
+    local i, n = 2, #line
+    while i <= n and space_byte(byte(line, i)) do
+      i = i + 1
     end
-    return line
+    return sub(line, i)
   end
-  -- The lines of an item whose text starts `indent` columns in, from line `i`.
-  local function item(first, indent)
-    local sub = { first }
-    local j = i + 1
-    while lines[j] do
-      local spaces = #lines[j]:match("^ *")
-      if blank(lines[j]) then
-        local k = j
-        while lines[k] and blank(lines[k]) do
-          k = k + 1
-        end
-        if not lines[k] or #lines[k]:match("^ *") < indent then
-          break
-        end
-        sub[#sub + 1] = ""
-      elseif spaces >= indent then
-        sub[#sub + 1] = lines[j]:sub(indent + 1)
-      else
+  return line
+end
+
+local function leading_spaces(line)
+  local i, n = 1, #line
+  while i <= n and byte(line, i) == 32 do
+    i = i + 1
+  end
+  return i - 1
+end
+
+local function is_four_spaces(line)
+  return byte(line, 1) == 32 and byte(line, 2) == 32 and byte(line, 3) == 32 and byte(line, 4) == 32
+end
+
+local function is_closing_fence(line, fbyte, flen)
+  local i, n = 1, #line
+  while i <= n and space_byte(byte(line, i)) do
+    i = i + 1
+  end
+  if i + flen - 1 > n then
+    return false
+  end
+  for k = 0, flen - 1 do
+    if byte(line, i + k) ~= fbyte then
+      return false
+    end
+  end
+  i = i + flen
+  while i <= n do
+    local c = byte(line, i)
+    if c ~= 96 and c ~= 126 then
+      break
+    end
+    i = i + 1
+  end
+  while i <= n do
+    if not space_byte(byte(line, i)) then
+      return false
+    end
+    i = i + 1
+  end
+  return true
+end
+
+-- The lines of an item whose text starts `indent` columns in, from line `i`.
+local function collect_item(lines, i, first, indent)
+  local sub_lines, sn = { first }, 1
+  local j = i + 1
+  while lines[j] do
+    local lj = lines[j]
+    if is_blank(lj) then
+      local k = j
+      while lines[k] and is_blank(lines[k]) do
+        k = k + 1
+      end
+      if not lines[k] or leading_spaces(lines[k]) < indent then
         break
       end
-      j = j + 1
+      sn = sn + 1
+      sub_lines[sn] = ""
+    elseif leading_spaces(lj) >= indent then
+      sn = sn + 1
+      sub_lines[sn] = sub(lj, indent + 1)
+    else
+      break
     end
-    return sub, j
+    j = j + 1
   end
+  return sub_lines, j
+end
 
-  while i <= #lines do
+local function blocks_put(out, rows)
+  local n = #out
+  for k = 1, #rows do
+    out[n + k] = rows[k]
+  end
+end
+
+-- Lays out `lines`, which follow line `base` of the document, at most `limit` wide. The second
+-- result is the widest piece that can't be broken.
+function blocks(lines, base, limit, opts, depth, top)
+  depth = depth or 0
+  local out, longest, i = {}, 0, 1
+  local nlines = #lines
+  local obsidian = opts.obsidian
+  local reflow = opts.reflow
+  local prose_limit = min(limit, opts.prose)
+
+  while i <= nlines do
     local line = lines[i]
     local src = base + i
-    local first = first_byte(line)
-    local obsidian = opts.obsidian
-    if top and obsidian and i == 1 and line:match("^%-%-%-%s*$") then
+    if top and obsidian and i == 1 and byte(line, 1) == 45 and match(line, "^%-%-%-%s*$") then
       local last = front_matter_end(lines)
       if last then
-        put(property_rows(lines, last, src, max))
+        blocks_put(out, property_rows(lines, last, src, limit))
         i = last + 1
         goto continue
       end
     end
-    local fence = fence_of(line)
-    local hashes, title
-    if first == 35 then
-      hashes, title = line:match("^ ? ? ?(#+)%s+(.-)%s*$")
-    end
-    local grid_end = M.grid_table(lines, i)
-    local pipe_end, header = nil, nil
-    if not grid_end then
-      pipe_end, header = M.pipe_table(lines, i)
-    end
-    local marker, indent = list_marker(line)
-    local note, note_text
-    if line:byte(1) == 91 and line:byte(2) == 94 then
-      note, note_text = line:match("^%[%^([^%]%s]+)%]:%s*(.*)$")
-    end
 
-    if blank(line) then
+    local first = first_byte(line)
+    if not first or (first <= 13 and is_blank(line)) then
       if #out > 0 and #out[#out] > 0 then
         out[#out + 1] = { src = src }
       end
       i = i + 1
-    elseif fence then
-      i = i + 1
-      while lines[i] and not (lines[i]:match("^%s*" .. fence:gsub("%p", "%%%0")) and lines[i]:match("^%s*[`~]+%s*$")) do
-        put({ { { lines[i], hl = { "@markup.raw.block.markdown" } }, src = base + i } })
+      goto continue
+    end
+
+    if first == 96 or first == 126 then
+      local fence = fence_of(line)
+      if fence then
+        local fbyte, flen = byte(fence, 1), #fence
         i = i + 1
+        while i <= nlines and not is_closing_fence(lines[i], fbyte, flen) do
+          out[#out + 1] = { { lines[i], hl = CODE_BLOCK_HL }, src = base + i }
+          i = i + 1
+        end
+        i = i + 1
+        goto continue
       end
+    end
+
+    if reflow and is_four_spaces(line) and (i == 1 or is_blank(lines[i - 1]) or is_four_spaces(lines[i - 1])) then
+      out[#out + 1] = { { line, hl = CODE_BLOCK_HL }, src = src }
       i = i + 1
-    elseif opts.reflow and line:match("^    ") and (i == 1 or blank(lines[i - 1]) or lines[i - 1]:match("^    ")) then
-      put({ { { line, hl = { "@markup.raw.block.markdown" } }, src = src } })
-      i = i + 1
-    elseif hashes and #hashes <= 6 then
-      local level = #vim.trim(hashes)
-      if opts.obsidian and level <= 2 and #out > 0 and #out[#out] > 0 then
-        out[#out + 1] = { src = src }
+      goto continue
+    end
+
+    if first == 35 then
+      local hashes, title = match(line, "^ ? ? ?(#+)%s+(.-)%s*$")
+      if hashes and #hashes <= 6 then
+        local level = #hashes
+        if obsidian and level <= 2 and #out > 0 and #out[#out] > 0 then
+          out[#out + 1] = { src = src }
+        end
+        local rows, unb = heading(gsub(title, "%s+#+$", ""), level, limit, src, opts)
+        blocks_put(out, rows)
+        if unb and unb > longest then
+          longest = unb
+        end
+        i = i + 1
+        goto continue
       end
-      put(heading(title:gsub("%s+#+$", ""), #hashes, max, src, opts))
+    end
+
+    if (first == 45 or first == 42 or first == 95) and is_rule(line) then
+      out[#out + 1] = { { rep_rule("─", prose_limit), hl = BORDER_HL }, src = src }
       i = i + 1
-    elseif is_rule(line) then
-      put({ { { ("─"):rep(math.min(max, opts.prose)), hl = { BORDER } }, src = src } })
-      i = i + 1
-    elseif grid_end then
-      put(grid_rows(vim.list_slice(lines, i, grid_end), src - 1, max, opts))
-      i = grid_end + 1
-    elseif pipe_end then
-      put(pipe_rows(vim.list_slice(lines, i, pipe_end), header, src - 1, max, opts))
+      goto continue
+    end
+
+    if first == 43 then
+      local grid_end = M.grid_table(lines, i)
+      if grid_end then
+        local rows, unb = grid_rows(vim.list_slice(lines, i, grid_end), src - 1, limit, opts)
+        blocks_put(out, rows)
+        if unb and unb > longest then
+          longest = unb
+        end
+        i = grid_end + 1
+        goto continue
+      end
+    end
+
+    local pipe_end, header = M.pipe_table(lines, i)
+    if pipe_end then
+      local rows, unb = pipe_rows(lines, i, pipe_end, header, base, limit, opts)
+      blocks_put(out, rows)
+      if unb and unb > longest then
+        longest = unb
+      end
       i = pipe_end + 1
-    elseif first == 62 and obsidian and callout_of(line) then
-      local kind, _, rest = callout_of(line)
-      local group = callout_groups[kind] or "Note"
-      local title = rest ~= "" and rest or title_of(kind)
-      local fg, bg = "DocviewCallout" .. group, "DocviewCallout" .. group .. "Bg"
-      local body, fence = {}, nil
-      i = i + 1
-      while lines[i] and lines[i]:match("^%s*>") do
-        local text = (lines[i]:gsub("^%s*>%s?", ""))
-        if fence then
-          body[#body + 1] = text
-          if text:match("^%s*[`~]+%s*$") and vim.trim(text):sub(1, #fence) == fence then
-            fence = nil
+      goto continue
+    end
+
+    if first == 62 then
+      if obsidian then
+        local kind, _, rest = callout_of(line)
+        if kind then
+          local group = callout_groups[kind] or "Note"
+          local title = rest ~= "" and rest or title_of(kind)
+          local fg, bg = "DocviewCallout" .. group, "DocviewCallout" .. group .. "Bg"
+          local body, cfence = {}, nil
+          i = i + 1
+          while lines[i] and match(lines[i], "^%s*>") do
+            local text = (gsub(lines[i], "^%s*>%s?", ""))
+            if cfence then
+              body[#body + 1] = text
+              if is_closing_fence(text, byte(cfence, 1), #cfence) then
+                cfence = nil
+              end
+            else
+              local opened = fence_of(text)
+              if opened then
+                cfence = opened
+                body[#body + 1] = text
+              elseif callout_of(lines[i]) then
+                break
+              else
+                body[#body + 1] = text
+              end
+            end
+            i = i + 1
           end
-        else
-          local opened = fence_of(text)
-          if opened then
-            fence = opened
-            body[#body + 1] = text
-          elseif callout_of(lines[i]) then
-            break
-          else
-            body[#body + 1] = text
+          local title_rows = wrap(segments(callout_icon(group) .. " " .. title, opts, fg), limit, src)
+          for r = 1, #title_rows do
+            local row = title_rows[r]
+            row.line_hl = bg
+            for s = 1, #row do
+              add_hl(row[s], "DocviewHeadingBold")
+            end
           end
+          title_rows[#title_rows + 1] = { src = src, line_hl = bg }
+          local rows = title_rows
+          local body_rows = blocks(body, src, limit, opts, depth)
+          for r = 1, #body_rows do
+            local row = body_rows[r]
+            row.line_hl = bg
+            rows[#rows + 1] = row
+          end
+          blocks_put(out, rows)
+          goto continue
         end
-        i = i + 1
       end
-      local title_rows = wrap(segments(callout_icon(group) .. " " .. title, opts, fg), max, src)
-      for _, row in ipairs(title_rows) do
-        row.line_hl = bg
-        for _, seg in ipairs(row) do
-          seg.hl[#seg.hl + 1] = "DocviewHeadingBold"
+      if match(line, "^ ? ? ?>") then
+        local sub_lines = {}
+        while lines[i] and match(lines[i], "^ ? ? ?>") do
+          sub_lines[#sub_lines + 1] = gsub(lines[i], "^ *> ?", "")
+          i = i + 1
+        end
+        local rows, unb = blocks(sub_lines, src - 1, limit - 2, opts, depth)
+        blocks_put(out, prefixed(rows, QUOTE_BAR, QUOTE_BAR))
+        if unb and unb > longest then
+          longest = unb
+        end
+        goto continue
+      end
+    end
+
+    if byte(line, 1) == 91 and byte(line, 2) == 94 then
+      local note, note_text = match(line, "^%[%^([^%]%s]+)%]:%s*(.*)$")
+      if note then
+        local sub_lines, after = collect_item(lines, i, note_text, 4)
+        local label = "[" .. note .. "] "
+        local lw = width(label)
+        local rows = blocks(sub_lines, src - 1, limit - lw, opts, depth)
+        if #rows == 0 then
+          -- An empty definition still shows that it exists, like a non-empty one.
+          rows = { {} }
+        end
+        blocks_put(out, prefixed(rows, { label, hl = { "@markup.link" } }, { rep_space(lw) }))
+        i = after
+        goto continue
+      end
+    end
+
+    local marker, indent = list_marker(line)
+    if marker then
+      local sub_lines, after = collect_item(lines, i, sub(line, indent + 1), indent)
+      local mb = #marker == 1 and byte(marker, 1)
+      local bullet = (mb == 45 or mb == 42 or mb == 43) and BULLETS[depth % 3 + 1] or marker
+      local s1 = sub_lines[1]
+      if byte(s1, 1) == 91 and byte(s1, 3) == 93 then
+        local box = match(s1, "^%[([ xX])%]%s")
+        if box then
+          bullet, sub_lines[1] = box == " " and "☐" or "☑", sub(s1, 5)
         end
       end
-      title_rows[#title_rows + 1] = { src = src, line_hl = bg }
-      local rows = title_rows
-      for _, row in ipairs(blocks(body, src, max, opts, depth)) do
-        row.line_hl = bg
-        rows[#rows + 1] = row
-      end
-      put(rows)
-    elseif first == 62 and line:match("^ ? ? ?>") then
-      local sub = {}
-      while lines[i] and lines[i]:match("^ ? ? ?>") do
-        sub[#sub + 1] = lines[i]:gsub("^ *> ?", "")
-        i = i + 1
-      end
-      local bar = { "▌ ", hl = { BORDER } }
-      put(prefixed(blocks(sub, src - 1, max - 2, opts, depth), bar, bar))
-    elseif note then
-      local sub, after = item(note_text, 4)
-      local label = ("[%s] "):format(note)
-      local rows = blocks(sub, src - 1, max - #label, opts, depth)
-      if #rows == 0 then
-        -- An empty definition still shows that it exists, like a non-empty one.
-        rows = { {} }
-      end
-      put(prefixed(rows, { label, hl = { "@markup.link" } }, { (" "):rep(#label) }))
-      i = after
-    elseif marker then
-      local sub, after = item(line:sub(indent + 1), indent)
-      local bullet = marker:match("^[%-*+]$") and ({ "•", "◦", "▪" })[depth % 3 + 1] or marker
-      local box = sub[1]:match("^%[([ xX])%]%s")
-      if box then
-        bullet, sub[1] = box == " " and "☐" or "☑", sub[1]:sub(5)
-      end
-      local rows, unbreakable = blocks(sub, src - 1, max - width(bullet) - 1, opts, depth + 1)
+      local bw = width(bullet)
+      local rows, unbreakable = blocks(sub_lines, src - 1, limit - bw - 1, opts, depth + 1)
       if #rows == 0 then
         -- A marker with nothing after it still shows its bullet.
         rows = { {} }
       end
-      local w = width(bullet) + 1
-      put(prefixed(rows, { bullet .. " ", hl = { "@markup.list.markdown" } }, { (" "):rep(w) }), (unbreakable or 0) + w)
-      i = after
-    elseif line:find(" │ ", 1, true) then
-      -- A row of a spreadsheet, already lined up in columns.
-      put({ { { line }, src = src } })
-      i = i + 1
-    else
-      -- A paragraph, up to a blank line or something else.
-      local para, level = { opts.reflow and strip(line) or line }, nil
-      i = i + 1
-      while not blank(lines[i]) do
-        local l = lines[i]
-        level = l:match("^=+%s*$") and 1 or l:match("^%-%-+%s*$") and 2
-        if level then
-          i = i + 1
-          break
-        end
-        local lfirst = first_byte(l)
-        if fence_of(l) or (lfirst == 35 and l:match("^ ? ? ?#+%s")) or (lfirst == 62 and l:match("^ ? ? ?>"))
-          or is_rule(l) or l:find(" │ ", 1, true)
-          or M.grid_table(lines, i) or M.pipe_table(lines, i)
-          or (lfirst and (lfirst == 45 or lfirst == 42 or lfirst == 43) and l:match("^ ? ? ?[%-*+] %S"))
-          or (not opts.reflow and list_marker(l)) then
-          break
-        end
-        para[#para + 1] = opts.reflow and strip(l) or l
-        i = i + 1
+      local w = bw + 1
+      blocks_put(out, prefixed(rows, { bullet .. " ", hl = { "@markup.list.markdown" } }, { rep_space(w) }))
+      local total_unb = (unbreakable or 0) + w
+      if total_unb > longest then
+        longest = total_unb
       end
-      local text = #para == 1 and para[1] or table.concat(para, "\n")
-      if level then
-        if opts.obsidian and #out > 0 and #out[#out] > 0 then
-          out[#out + 1] = { src = src }
-        end
-        put(heading(text:gsub("\n", " "), level, max, src, opts))
-      else
-        put(wrap(segments(text, opts), math.min(max, opts.prose), src))
+      i = after
+      goto continue
+    end
+
+    if find(line, " │ ", 1, true) then
+      -- A row of a spreadsheet, already lined up in columns.
+      out[#out + 1] = { { line }, src = src }
+      i = i + 1
+      goto continue
+    end
+
+    -- A paragraph, up to a blank line or something else.
+    local p1 = reflow and strip_lead(line) or line
+    local para, pn, level = nil, 1, nil
+    i = i + 1
+    while not is_blank(lines[i]) do
+      local l = lines[i]
+      local lb1 = byte(l, 1)
+      if lb1 == 61 and match(l, "^=+%s*$") then
+        level = 1
+        i = i + 1
+        break
+      elseif lb1 == 45 and match(l, "^%-%-+%s*$") then
+        level = 2
+        i = i + 1
+        break
+      end
+      local lfirst = first_byte(l)
+      if ((lfirst == 96 or lfirst == 126) and fence_of(l))
+        or (lfirst == 35 and match(l, "^ ? ? ?#+%s"))
+        or (lfirst == 62 and match(l, "^ ? ? ?>"))
+        or ((lfirst == 45 or lfirst == 42 or lfirst == 95) and is_rule(l))
+        or find(l, " │ ", 1, true)
+        or (lfirst == 43 and M.grid_table(lines, i))
+        or M.pipe_table(lines, i)
+        or ((lfirst == 45 or lfirst == 42 or lfirst == 43) and match(l, "^ ? ? ?[%-*+] %S"))
+        or (not reflow and list_marker(l)) then
+        break
+      end
+      if not para then
+        para = { p1 }
+      end
+      pn = pn + 1
+      para[pn] = reflow and strip_lead(l) or l
+      i = i + 1
+    end
+    local text = para and concat(para, "\n", 1, pn) or p1
+    if level then
+      if obsidian and #out > 0 and #out[#out] > 0 then
+        out[#out + 1] = { src = src }
+      end
+      local rows, unb = heading(gsub(text, "\n", " "), level, limit, src, opts)
+      blocks_put(out, rows)
+      if unb and unb > longest then
+        longest = unb
+      end
+    else
+      local rows, unb = wrap(segments(text, opts), prose_limit, src)
+      blocks_put(out, rows)
+      if unb and unb > longest then
+        longest = unb
       end
     end
     ::continue::
@@ -2014,6 +2880,10 @@ end
 local shells = {}
 for name in ("bash sh shell zsh fish console shellsession shell-session terminal powershell ps1 pwsh"):gmatch("%S+") do
   shells[name] = true
+end
+local shell_keywords = {}
+for kw in ("if then else fi for while do done case esac function"):gmatch("%S+") do
+  shell_keywords[kw] = true
 end
 
 --- Which lines of a shell code block are commands to type, as `{ typed }` with the length of a
@@ -2038,7 +2908,7 @@ function M.prompts(code, language)
       local comment = text:sub(1, 1) == "#"
       if text:match("^#!") or text:find("<<", 1, true) or text:match("%(%)%s*{?$") or text:match("^[})]")
         or (quotes and not comment)
-        or vim.tbl_contains({ "if", "then", "else", "fi", "for", "while", "do", "done", "case", "esac", "function" }, word)
+        or (word and shell_keywords[word])
       then
         return
       end
@@ -2052,12 +2922,14 @@ function M.prompts(code, language)
 end
 
 M.list_marker = list_marker
+M.front_matter_end = front_matter_end
 
 --- A table, `lines`, as rows of segments at most `max` wide, and how wide it is.
 function M.table_rows(lines, max)
   local indent = #lines[1]:match("^ *")
+  local obs = obsidian_enabled()
   local rows = blocks(dedent(lines), 0, math.max(20, max - indent),
-    { prose = 100, reflow = true, html = true, __pool = { n = 0 } })
+    { prose = 100, reflow = true, html = true, obsidian = obs, wiki = obs, __pool = { n = 0 } })
   local widest = 0
   for _, row in ipairs(rows) do
     table.insert(row, 1, { (" "):rep(indent) })
@@ -2073,20 +2945,23 @@ end
 --- from 0, and a line-background mark as `{ row, line = group }`; and for each line the one
 --- it comes from, and whether it starts a heading.
 function M.render(lines, opts)
-  local max = math.max(20, opts.width)
+  local limit = max(20, opts.width)
   local obsidian = opts.obsidian
   if obsidian == nil then
     obsidian = obsidian_enabled()
   end
   if obsidian then
     local clean
-    for i, line in ipairs(lines) do
+    local nlines = #lines
+    for i = 1, nlines do
+      local line = lines[i]
       local fixed = line
-      if fixed:byte(-1) == 13 then
-        fixed = fixed:sub(1, -2)
+      local ln = #fixed
+      if ln > 0 and byte(fixed, ln) == 13 then
+        fixed = sub(fixed, 1, ln - 1)
       end
-      if i == 1 and fixed:byte(1) == 239 and fixed:byte(2) == 187 and fixed:byte(3) == 191 then
-        fixed = fixed:sub(4)
+      if i == 1 and byte(fixed, 1) == 239 and byte(fixed, 2) == 187 and byte(fixed, 3) == 191 then
+        fixed = sub(fixed, 4)
       end
       if fixed ~= line then
         clean = clean or vim.list_extend({}, lines)
@@ -2097,70 +2972,87 @@ function M.render(lines, opts)
       lines = clean
     end
   end
-  local rows = blocks(lines, 0, max,
-    { prose = math.min(max, 100), reflow = opts.reflow, obsidian = obsidian, __pool = { n = 0 } }, 0, true)
-  local out, marks, src, headings, lens = {}, {}, {}, {}, {}
+  local rows = blocks(lines, 0, limit,
+    { prose = min(limit, 100), reflow = opts.reflow, obsidian = obsidian, __pool = { n = 0 } }, 0, true)
+  local nrows = #rows
+  local out = tnew(nrows, 0)
+  local marks = tnew(nrows * 2, 0)
+  local src = tnew(nrows, 0)
+  local headings = tnew(nrows, 0)
+  local parts = {}
   local mn = 0
-  for r, row in ipairs(rows) do
+  for r = 1, nrows do
+    local row = rows[r]
+    local r0 = r - 1
+    local row_mn = mn
+    local rlen = #row
     local text
-    if #row == 1 and row[1] then
+    if rlen == 1 then
       -- A line of one piece, which is most of them: no table.concat.
       local seg = row[1]
       text = seg[1]
-      if #text > 0 then
+      local tlen = #text
+      if tlen > 0 then
         local hl = seg.hl
-        if hl then
+        if hl and hl ~= EMPTY_HL then
           for k = 1, #hl do
             mn = mn + 1
-            marks[mn] = { r - 1, 0, #text, hl = hl[k], priority = 100 + k }
+            marks[mn] = { r0, 0, tlen, hl = hl[k], priority = 100 + k }
           end
         end
-        if seg.url and seg.url:match("^%a[%w+.-]+:") then
+        local url = seg.url
+        if url and has_scheme(url) then
           mn = mn + 1
-          marks[mn] = { r - 1, 0, #text, url = seg.url, priority = 100 }
+          marks[mn] = { r0, 0, tlen, url = url, priority = 100 }
         end
       end
+    elseif rlen == 0 then
+      text = ""
     else
-      local parts, col = {}, 0
-      for _, seg in ipairs(row) do
-        local last = col + #seg[1]
+      local col = 0
+      for s = 1, rlen do
+        local seg = row[s]
+        local st = seg[1]
+        local last = col + #st
         if last > col then
           local hl = seg.hl
-          if hl then
+          if hl and hl ~= EMPTY_HL then
             for k = 1, #hl do
               mn = mn + 1
-            marks[mn] = { r - 1, col, last, hl = hl[k], priority = 100 + k }
+              marks[mn] = { r0, col, last, hl = hl[k], priority = 100 + k }
             end
           end
-          if seg.url and seg.url:match("^%a[%w+.-]+:") then
+          local url = seg.url
+          if url and has_scheme(url) then
             mn = mn + 1
-          marks[mn] = { r - 1, col, last, url = seg.url, priority = 100 }
+            marks[mn] = { r0, col, last, url = url, priority = 100 }
           end
         end
-        parts[#parts + 1], col = seg[1], last
+        parts[s], col = st, last
       end
-      text = table.concat(parts)
+      text = concat(parts, "", 1, rlen)
     end
     local len = #text
-    if len > 0 then
-      local b = text:byte(len)
-      if b == 32 or (b >= 9 and b <= 13) then
-        text = (text:gsub("%s+$", ""))
+    if len > 0 and space_byte(byte(text, len)) then
+      local trimmed = len - 1
+      while trimmed > 0 and space_byte(byte(text, trimmed)) do
+        trimmed = trimmed - 1
+      end
+      text = sub(text, 1, trimmed)
+      -- Trailing spaces are gone, so highlights can't reach into them.
+      for j = row_mn + 1, mn do
+        local m = marks[j]
+        if m[3] > trimmed then
+          m[3] = trimmed
+        end
       end
     end
     out[r] = text
-    lens[r] = #text
     if row.line_hl then
       mn = mn + 1
-      marks[mn] = { r - 1, line = row.line_hl }
+      marks[mn] = { r0, line = row.line_hl }
     end
     src[r], headings[r] = row.src or 1, row.heading or false
-  end
-  -- Trailing spaces are gone, so highlights can't reach into them.
-  for _, mark in ipairs(marks) do
-    if not mark.line then
-      mark[3] = math.min(mark[3], lens[mark[1] + 1])
-    end
   end
   return out, marks, src, headings
 end

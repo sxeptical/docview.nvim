@@ -9,6 +9,10 @@
 -- Earlier versions live in stdpath("data")/docview/backups/<path hash>/ (docview.history).
 local M = {}
 
+local uv = vim.uv
+local sha256 = vim.fn.sha256
+local sub = string.sub
+local match = string.match
 local DAY = 86400
 
 function M.root()
@@ -20,18 +24,18 @@ local function config()
 end
 
 local function stat(path)
-  return vim.uv.fs_stat(path)
+  return uv.fs_stat(path)
 end
 
 -- The next entry of a scandir handle, with the type vim.fs.dir would give ("unknown" when
 -- the filesystem leaves it out and lstat can't tell).
 local function next_entry(handle, dir)
-  local name, kind = vim.uv.fs_scandir_next(handle)
+  local name, kind = uv.fs_scandir_next(handle)
   if not name then
     return nil
   end
   if kind == nil then
-    local st = vim.uv.fs_lstat(dir .. "/" .. name)
+    local st = uv.fs_lstat(dir .. "/" .. name)
     kind = st and st.type or "unknown"
   end
   return name, kind
@@ -42,7 +46,7 @@ local dir_size ---@type fun(dir: string, depth: integer): number
 -- The total size of the files under `dir`, down to `depth` levels (as vim.fs.dir's depth).
 function dir_size(dir, depth)
   local total = 0
-  local handle = vim.uv.fs_scandir(dir)
+  local handle = uv.fs_scandir(dir)
   while handle do
     local name, kind = next_entry(handle, dir)
     if not name then
@@ -65,7 +69,7 @@ local remove_tree ---@type fun(dir: string, depth: integer): number, boolean
 -- folder that someone else deleted meanwhile must not be reported as freed.
 function remove_tree(dir, depth)
   local total, removed = 0, false
-  local handle = vim.uv.fs_scandir(dir)
+  local handle = uv.fs_scandir(dir)
   while handle do
     local name, kind = next_entry(handle, dir)
     if not name then
@@ -76,22 +80,19 @@ function remove_tree(dir, depth)
       local sub_total, sub_removed = remove_tree(full, depth > 1 and depth - 1 or 0)
       total = total + sub_total
       removed = removed or sub_removed
-      if vim.uv.fs_rmdir(full) then
-        removed = true
-      end
     else
       local size = 0
       if depth > 0 and kind == "file" then
         local st = stat(full)
         size = st and st.size or 0
       end
-      if vim.uv.fs_unlink(full) then
+      if uv.fs_unlink(full) then
         total = total + size
         removed = true
       end
     end
   end
-  if vim.uv.fs_rmdir(dir) then
+  if uv.fs_rmdir(dir) then
     removed = true
   end
   return total, removed
@@ -105,19 +106,35 @@ end
 ---@param prefix? string the first 12 hex of sha256(path), when it is already known
 ---@return string
 function M.version_name(path, st, prefix)
-  local key = table.concat(
-    { path, st.size, st.mtime.sec, st.mtime.nsec, st.ctime.sec, st.ctime.nsec, st.ino or 0 },
-    ":"
-  )
-  return (prefix or vim.fn.sha256(path):sub(1, 12)) .. "-" .. vim.fn.sha256(key):sub(1, 12)
+  local key = path
+    .. ":" .. st.size
+    .. ":" .. st.mtime.sec
+    .. ":" .. st.mtime.nsec
+    .. ":" .. st.ctime.sec
+    .. ":" .. st.ctime.nsec
+    .. ":" .. (st.ino or 0)
+  return (prefix or sub(sha256(path), 1, 12)) .. "-" .. sub(sha256(key), 1, 12)
 end
 
 -- Whether the folder called `name` holds the version of `path` that is on disk now, from
 -- the stat `st` taken for it. Its name starts with the document's path hash, so a folder
 -- for another document is stale without hashing a version.
 local function is_current(path, name, st, prefix)
-  prefix = prefix or vim.fn.sha256(path):sub(1, 12)
-  return name:sub(1, 12) == prefix and st ~= nil and M.version_name(path, st, prefix) == name
+  if not st then
+    return false
+  end
+  prefix = prefix or sub(sha256(path), 1, 12)
+  if sub(name, 1, 12) ~= prefix then
+    return false
+  end
+  local key = path
+    .. ":" .. st.size
+    .. ":" .. st.mtime.sec
+    .. ":" .. st.mtime.nsec
+    .. ":" .. st.ctime.sec
+    .. ":" .. st.ctime.nsec
+    .. ":" .. (st.ino or 0)
+  return sub(name, 14) == sub(sha256(key), 1, 12)
 end
 
 local function in_use(dir)
@@ -127,6 +144,13 @@ end
 local function editing(dir)
   for _, s in pairs(package.loaded["docview.edit"] and require("docview.edit").sessions or {}) do
     if s.dir == dir then
+      return true
+    end
+  end
+  local pid = tonumber(match(dir, "/edit/%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%-(%d+)$"))
+  if pid and pid ~= uv.os_getpid() then
+    local alive, err = uv.kill(pid, 0)
+    if alive ~= nil or err == "EPERM" then
       return true
     end
   end
@@ -140,11 +164,11 @@ end
 
 -- While a cleanup runs, the callbacks waiting for it to finish (a second one started meanwhile,
 -- like :DocviewClearCache right after startup, waits for the first instead of racing it).
----@type fun(report: docview.CleanReport)[]|nil
+---@type fun(report: docview.CleanReport?, err?: any)[]|nil
 local waiting
 
---- Cleans up now. `on_done(report)` is called when finished.
----@param on_done? fun(report: docview.CleanReport)
+--- Cleans up now. `on_done(report, err)` is called when finished (`report` is nil on error).
+---@param on_done? fun(report: docview.CleanReport?, err?: any)
 function M.prune(on_done)
   if waiting then
     waiting[#waiting + 1] = on_done
@@ -163,7 +187,7 @@ function M.prune(on_done)
     end
   end
   local function remove_file(file, st)
-    if vim.uv.fs_unlink(file) then
+    if uv.fs_unlink(file) then
       report.freed = report.freed + (st and st.size or 0)
       report.files = report.files + 1
     end
@@ -172,7 +196,7 @@ function M.prune(on_done)
   local ticks = 0
   local function pause()
     ticks = ticks + 1
-    if ticks % 10 == 0 then
+    if ticks % 64 == 0 then
       coroutine.yield()
     end
   end
@@ -181,7 +205,7 @@ function M.prune(on_done)
   -- chunk files that are too old go, and what is left makes up the folder's size.
   local base, zoom_limit = require("docview").config.pages.dpi, cfg.zoom_age_days * DAY
   local function apply_files(r)
-    local total, deleted = 0, false
+    local total, deleted, active = 0, false, in_use(r.dir)
     for _, f in ipairs(r.files) do
       if f.kind == "file" then
         if f.name == "source" and r.source_size then
@@ -190,25 +214,25 @@ function M.prune(on_done)
         else
           local fst = f.stat
           local remove
-          if fst and now - fst.mtime.sec > DAY then
+          if not active and fst and now - fst.mtime.sec > DAY then
             -- Renders write chunk-*.png first and rename them; one left by a killed render
             -- (or a killed Neovim) is useless. No render takes a day, so none is running.
-            remove = f.name:match("^chunk%-.*%.png$") ~= nil
+            remove = match(f.name, "^chunk%-.*%.png$") ~= nil
           end
-          if fst and not remove and now - fst.mtime.sec > zoom_limit then
+          if not active and fst and not remove and now - fst.mtime.sec > zoom_limit then
             -- Only old files can be zoomed-in renders; fresh ones skip the name parsing.
-            local dpi = f.name:match("^page%-%d+%-(%d+)%.png$")
+            local dpi = match(f.name, "^page%-%d+%-(%d+)%.png$")
             remove = dpi and tonumber(dpi) ~= base
           end
           if remove then
-            local full = r.dir .. "/" .. f.name
-            if vim.uv.fs_unlink(full) then
+            local full = f.path or (r.dir .. "/" .. f.name)
+            if uv.fs_unlink(full) then
               report.freed = report.freed + fst.size
               report.files = report.files + 1
               deleted = true
             else
               -- Gone meanwhile (do not count it) or still there (it still counts).
-              local again = vim.uv.fs_lstat(full)
+              local again = uv.fs_lstat(full)
               total = total + (again and again.size or 0)
             end
           else
@@ -224,7 +248,7 @@ function M.prune(on_done)
 
   -- While a batch of filesystem requests is out, the walk waits for their callbacks
   -- instead of blocking the editor on each one. Only one step is ever queued.
-  local batch_left, waiting_for_batch, scheduled, stopped = 0, false, false, false
+  local waiting_for_batch, scheduled, stopped = false, false, false
   local step -- set once the coroutine exists
 
   local function schedule_step()
@@ -238,82 +262,83 @@ function M.prune(on_done)
     end)
   end
 
-  local function finish_batch()
-    batch_left = batch_left - 1
-    if batch_left > 0 then
-      return
-    end
-    waiting_for_batch = false
-    schedule_step()
-  end
-
   local function fail(err)
     if stopped then
       return
     end
     stopped = true
+    local pending = waiting
     waiting = nil
     local message = "docview: cache cleanup failed: " .. tostring(err)
     vim.schedule(function()
       vim.notify(message, vim.log.levels.WARN)
+      for _, cb in ipairs(pending or {}) do
+        cb(nil, err)
+      end
     end)
   end
 
-  -- A filesystem callback's body and its way out. An error in the body fails the cleanup
-  -- and finishes this item, so one bad callback can never leave the batch, or `waiting`,
-  -- stuck. The body calls `finish()` when its chain is done.
-  local function guarded(done)
-    local finished = false
-    local function finish()
-      if not finished then
-        finished = true
-        done()
-      end
+  -- Runs `start(item, done)` for each item, up to `concurrency` in flight at once, and
+  -- resumes the walk once all their callbacks have run. A single bad item cannot leave it waiting.
+  local function fetch(items, concurrency, start)
+    local n = #items
+    if n == 0 or stopped then
+      return
     end
-    local function safe(fn)
-      return function(...)
-        local ok, err = pcall(fn, ...)
+    local next_idx, in_flight = 1, 0
+    local yielded, pumping = false, false
+    local on_one_done
+
+    local function pump()
+      if pumping then
+        return
+      end
+      pumping = true
+      while in_flight < concurrency and next_idx <= n and not stopped do
+        local idx = next_idx
+        next_idx = idx + 1
+        in_flight = in_flight + 1
+        local ok, err = pcall(start, items[idx], on_one_done)
         if not ok then
           fail(err)
-          finish()
+          in_flight = in_flight - 1
         end
       end
+      pumping = false
+      if in_flight == 0 and yielded then
+        waiting_for_batch = false
+        schedule_step()
+      end
     end
-    return safe, finish
+
+    on_one_done = function()
+      in_flight = in_flight - 1
+      pump()
+    end
+
+    waiting_for_batch = true
+    pump()
+    if in_flight > 0 and not stopped then
+      yielded = true
+      coroutine.yield()
+    else
+      waiting_for_batch = false
+    end
   end
 
-  -- Runs `start(item, done)` for each item, `concurrency` at a time, and resumes the walk
-  -- only when all their callbacks have run. A single bad item cannot leave it waiting.
-  local function fetch(items, concurrency, start)
-    local first = 1
-    while first <= #items and not stopped do
-      local last = math.min(first + concurrency - 1, #items)
-      batch_left = last - first + 1
-      waiting_for_batch = true
-      for i = first, last do
-        local finished = false
-        local function done()
-          if not finished then
-            finished = true
-            finish_batch()
-          end
-        end
-        local ok, err = pcall(start, items[i], done)
-        if not ok then
-          fail(err)
-          done()
-        end
-      end
-      coroutine.yield()
-      first = last + 1
+  local function finish_read(r, data)
+    if data then
+      r.source = match(data, "^[^\n]*")
+      r.source_size = #data
     end
   end
 
   local function run()
     local entries, folders, removals = {}, {}, {}
+    local max_age = cfg.max_age_days * DAY
     local root_st = stat(root)
     if root_st and root_st.type == "directory" then
-      local handle = vim.uv.fs_scandir(root)
+      local handle = uv.fs_scandir(root)
       while handle do
         local name, kind = next_entry(handle, root)
         if not name then
@@ -322,20 +347,26 @@ function M.prune(on_done)
         local dir = root .. "/" .. name
         if kind ~= "directory" or in_use(dir) then
           -- leave files and folders being shown alone
-        elseif name == "libreoffice-profile" or name:match("^%x+$") then
+        elseif name == "libreoffice-profile" or match(name, "^%x+$") then
           -- Left over from older versions of docview (the profile now lives in stdpath("data")).
           removals[#removals + 1] = dir
         elseif name == "edit" then
-          for sub in vim.fs.dir(dir) do
-            local work = dir .. "/" .. sub
+          local ehandle = uv.fs_scandir(dir)
+          while ehandle do
+            local esub = uv.fs_scandir_next(ehandle)
+            if not esub then
+              break
+            end
+            local work = dir .. "/" .. esub
             local st = stat(work)
             if not editing(work) and st and now - st.mtime.sec > DAY then
               remove_dir(work)
             end
           end
-        elseif name:match("^%x+%-%x+$") then
-          local used = vim.fn.getftime(dir)
-          if used < 0 or now - used > cfg.max_age_days * DAY then
+        elseif match(name, "^%x+%-%x+$") then
+          local dst = stat(dir)
+          local used = dst and dst.mtime.sec or -1
+          if used < 0 or now - used > max_age then
             -- Gone, or too old to be shown again, whatever the document says.
             removals[#removals + 1] = dir
           else
@@ -347,25 +378,48 @@ function M.prune(on_done)
     end
 
     -- Read each folder's source: it names the document and gives the file's own size.
-    fetch(folders, 16, function(r, done)
-      local safe, finish = guarded(done)
-      vim.uv.fs_open(r.dir .. "/source", "r", 438, safe(function(_, fd)
+    -- Source files are a single path (well under 4 KiB), so reading 4096 bytes directly
+    -- avoids a separate fs_fstat syscall in the common case.
+    fetch(folders, 64, function(r, done)
+      uv.fs_open(r.dir .. "/source", "r", 438, function(_, fd)
         if not fd then
-          return finish()
+          return done()
         end
-        vim.uv.fs_fstat(fd, safe(function(_, st)
-          local size = st and st.size or 0
-          vim.uv.fs_read(fd, size, 0, safe(function(_, data)
-            vim.uv.fs_close(fd, safe(function()
-              if data then
-                r.source = data:match("^[^\n]*")
-                r.source_size = size
+        uv.fs_read(fd, 4096, 0, function(_, data)
+          if type(data) == "string" and #data == 4096 then
+            uv.fs_fstat(fd, function(_, st)
+              local size = st and st.size or 4096
+              if size > 4096 then
+                uv.fs_read(fd, size - 4096, 4096, function(_, rest)
+                  uv.fs_close(fd, function()
+                    local ok, err = pcall(finish_read, r, rest and (data .. rest) or data)
+                    if not ok then
+                      fail(err)
+                    end
+                    done()
+                  end)
+                end)
+              else
+                uv.fs_close(fd, function()
+                  local ok, err = pcall(finish_read, r, data)
+                  if not ok then
+                    fail(err)
+                  end
+                  done()
+                end)
               end
-              finish()
-            end))
-          end))
-        end))
-      end))
+            end)
+          else
+            uv.fs_close(fd, function()
+              local ok, err = pcall(finish_read, r, data)
+              if not ok then
+                fail(err)
+              end
+              done()
+            end)
+          end
+        end)
+      end)
     end)
 
     -- A folder whose source is a different document (or unreadable) is stale already;
@@ -375,8 +429,8 @@ function M.prune(on_done)
       if not r.source then
         r.stale = true
       else
-        r.prefix = vim.fn.sha256(r.source):sub(1, 12)
-        if r.name:sub(1, 12) == r.prefix then
+        r.prefix = sub(sha256(r.source), 1, 12)
+        if sub(r.name, 1, 12) == r.prefix then
           stats[#stats + 1] = r
         else
           r.stale = true
@@ -384,12 +438,11 @@ function M.prune(on_done)
       end
     end
 
-    fetch(stats, 32, function(r, done)
-      local safe, finish = guarded(done)
-      vim.uv.fs_stat(r.source, safe(function(_, st)
+    fetch(stats, 64, function(r, done)
+      uv.fs_stat(r.source, function(_, st)
         r.doc = st
-        finish()
-      end))
+        done()
+      end)
     end)
 
     local listings = {}
@@ -401,40 +454,61 @@ function M.prune(on_done)
       end
     end
 
-    -- List what is still current, then stat its files (their sizes and times).
-    fetch(listings, 16, function(r, done)
-      local safe, finish = guarded(done)
-      vim.uv.fs_scandir(r.dir, safe(function(_, handle)
-        r.files = {}
-        while handle do
-          local name, kind = vim.uv.fs_scandir_next(handle)
-          if not name then
-            break
-          end
-          if kind == nil then
-            local lst = vim.uv.fs_lstat(r.dir .. "/" .. name)
-            kind = lst and lst.type or "unknown"
-          end
-          r.files[#r.files + 1] = { name = name, kind = kind }
+    -- List what is still current and stat its files in one pipelined pass (no vim.fn calls).
+    local function scan_dir(r, handle)
+      local list, fn = {}, 0
+      local dir = r.dir
+      while handle do
+        local name, kind = uv.fs_scandir_next(handle)
+        if not name then
+          break
         end
-        finish()
-      end))
-    end)
-
-    local files = {}
-    for _, r in ipairs(listings) do
-      for _, f in ipairs(r.files) do
-        if f.kind == "file" and not (f.name == "source" and r.source_size) then
-          files[#files + 1] = { r = r, f = f }
+        if kind == nil then
+          local lst = uv.fs_lstat(dir .. "/" .. name)
+          kind = lst and lst.type or "unknown"
         end
+        fn = fn + 1
+        list[fn] = { name = name, kind = kind }
       end
+      r.files = list
+      return list
     end
-    fetch(files, 32, function(item, done)
-      local safe, finish = guarded(done)
-      vim.uv.fs_lstat(item.r.dir .. "/" .. item.f.name, safe(function(_, st)
-        item.f.stat = st
-        finish()
-      end))
+
+    fetch(listings, 64, function(r, done)
+      uv.fs_scandir(r.dir, function(_, handle)
+        local ok, list = pcall(scan_dir, r, handle)
+        if not ok then
+          fail(list)
+          return done()
+        end
+        local dir = r.dir
+        local skip_source = r.source_size ~= nil
+        local pending = 0
+        for i = 1, #list do
+          local f = list[i]
+          if f.kind == "file" and not (skip_source and f.name == "source") then
+            pending = pending + 1
+          end
+        end
+        if pending == 0 then
+          return done()
+        end
+        local left = pending
+        for i = 1, #list do
+          local f = list[i]
+          if f.kind == "file" and not (skip_source and f.name == "source") then
+            local path = dir .. "/" .. f.name
+            f.path = path
+            uv.fs_lstat(path, function(_, st)
+              f.stat = st
+              left = left - 1
+              if left == 0 then
+                done()
+              end
+            end)
+          end
+        end
+      end)
     end)
 
     -- Decide and delete: everything that is gone, stale or too old goes first, then the
@@ -456,7 +530,7 @@ function M.prune(on_done)
         local size, deleted = apply_files(r)
         if deleted then
           -- Deleting files touches the folder; put back the time it was last used.
-          vim.uv.fs_utime(r.dir, r.used, r.used)
+          uv.fs_utime(r.dir, r.used, r.used)
         end
         entries[#entries + 1] = { dir = r.dir, used = r.used, size = size }
       end
@@ -468,16 +542,18 @@ function M.prune(on_done)
     for _, e in ipairs(entries) do
       total = total + e.size
     end
-    table.sort(entries, function(a, b)
-      return a.used < b.used
-    end)
-    for _, e in ipairs(entries) do
-      if total <= limit then
-        break
-      end
-      if not in_use(e.dir) then
-        total = total - e.size
-        remove_dir(e.dir)
+    if total > limit then
+      table.sort(entries, function(a, b)
+        return a.used < b.used
+      end)
+      for _, e in ipairs(entries) do
+        if total <= limit then
+          break
+        end
+        if not in_use(e.dir) then
+          total = total - e.size
+          remove_dir(e.dir)
+        end
       end
     end
 
@@ -486,6 +562,7 @@ function M.prune(on_done)
     -- folder are from before that, grouped by document name.
     local history = require("docview.history")
     local backups = history.root()
+    local backup_max_age = cfg.backups_max_age_days * DAY
     local function trim(list, sorted)
       if not sorted then
         table.sort(list, function(a, b)
@@ -494,33 +571,49 @@ function M.prune(on_done)
       end
       for i, b in ipairs(list) do
         -- Age from the name: a copied file may keep the original document's modification time.
-        if i > cfg.backups_keep or now - b.made > cfg.backups_max_age_days * DAY then
+        if i > cfg.backups_keep or now - (b.time or b.made) > backup_max_age then
           remove_file(b.file, stat(b.file))
         end
       end
     end
-    if vim.fn.isdirectory(backups) == 1 then
+    local bst = stat(backups)
+    if bst and bst.type == "directory" then
       local legacy = {}
-      for name, kind in vim.fs.dir(backups) do
+      local bhandle = uv.fs_scandir(backups)
+      while bhandle do
+        local name, kind = next_entry(bhandle, backups)
+        if not name then
+          break
+        end
         if kind == "directory" then
           local dir = backups .. "/" .. name
-          trim(vim.tbl_map(function(v)
-            return { file = v.file, made = v.time }
-          end, history.versions_in(dir)), true)
+          trim(history.versions_in(dir), true)
           local left = false
-          for file in vim.fs.dir(dir) do
-            left = left or file ~= "source"
+          local dhandle = uv.fs_scandir(dir)
+          while dhandle do
+            local file = uv.fs_scandir_next(dhandle)
+            if not file then
+              break
+            end
+            if file ~= "source" then
+              left = true
+              break
+            end
           end
           if not left then
-            vim.fn.delete(dir, "rf")
+            remove_tree(dir, 20)
           end
         elseif kind == "file" then
-          local doc, ext = name:match("^(.*)%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%.([^.]+)$")
-          local made = doc and history.time_of(name:sub(#doc + 2))
+          local doc, ext = match(name, "^(.*)%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%.([^.]+)$")
+          local made = doc and history.time_of(sub(name, #doc + 2))
           if made then
             local key = doc .. "." .. ext
-            legacy[key] = legacy[key] or {}
-            table.insert(legacy[key], { file = backups .. "/" .. name, made = made })
+            local group = legacy[key]
+            if not group then
+              group = {}
+              legacy[key] = group
+            end
+            group[#group + 1] = { file = backups .. "/" .. name, made = made }
           end
         end
         pause()
@@ -576,27 +669,36 @@ function M.clear(on_done)
       end
     else
       local st = stat(path)
-      if vim.uv.fs_unlink(path) then
+      if uv.fs_unlink(path) then
         report.freed = report.freed + (st and st.size or 0)
         report.files = report.files + 1
       end
     end
   end
-  if vim.fn.isdirectory(root) == 1 then
-    for name, kind in vim.fs.dir(root) do
+  local rst = stat(root)
+  if rst and rst.type == "directory" then
+    local handle = uv.fs_scandir(root)
+    while handle do
+      local name, kind = next_entry(handle, root)
+      if not name then
+        break
+      end
       local path = root .. "/" .. name
       if name == "edit" and kind == "directory" then
-        for sub, subkind in vim.fs.dir(path) do
-          local work = path .. "/" .. sub
+        local ehandle = uv.fs_scandir(path)
+        while ehandle do
+          local esub, subkind = next_entry(ehandle, path)
+          if not esub then
+            break
+          end
+          local work = path .. "/" .. esub
           if editing(work) then
             kept = kept + 1
           else
             remove(work, subkind)
           end
         end
-        if not next(vim.fn.readdir(path)) then
-          vim.fn.delete(path, "d")
-        end
+        uv.fs_rmdir(path)
       elseif in_use(path) then
         kept = kept + 1
       else

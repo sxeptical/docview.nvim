@@ -5,6 +5,10 @@
 -- picker where each can be previewed, opened, compared with the current version or restored.
 local M = {}
 
+local uv = vim.uv
+local match = string.match
+local sub = string.sub
+
 local function notify(msg, level)
   vim.notify("docview: " .. msg, level or vim.log.levels.INFO)
 end
@@ -15,14 +19,14 @@ end
 
 --- The folder holding the versions of the document at `path`.
 function M.dir(path)
-  return M.root() .. "/" .. vim.fn.sha256(path):sub(1, 12)
+  return M.root() .. "/" .. sub(vim.fn.sha256(path), 1, 12)
 end
 
 local stamp_pattern = "^(%d%d%d%d)(%d%d)(%d%d)%-(%d%d)(%d%d)(%d%d)"
 
 --- The time a backup was made, from its name (a copy may keep the document's own mtime).
 function M.time_of(name)
-  local y, mo, d, h, mi, s = name:match(stamp_pattern)
+  local y, mo, d, h, mi, s = match(name, stamp_pattern)
   if not y then
     return nil
   end
@@ -32,22 +36,38 @@ end
 -- Before backups were kept per document they sat in the backups folder as
 -- <name>-<stamp>.<ext>. Move the ones matching this document's name into its folder.
 local function adopt_legacy(path, dir)
-  local root, stem, ext = M.root(), vim.fn.fnamemodify(path, ":t:r"), vim.fn.fnamemodify(path, ":e")
-  if vim.fn.isdirectory(root) == 0 then
+  local root = M.root()
+  local handle = uv.fs_scandir(root)
+  if not handle then
     return
   end
-  for name, kind in vim.fs.dir(root) do
-    if kind == "file" and name:sub(1, #stem + 1) == stem .. "-" then
-      local rest = name:sub(#stem + 2)
-      local stamp = rest:match("^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%." .. vim.pesc(ext) .. "$")
+  local stem, ext = vim.fn.fnamemodify(path, ":t:r"), vim.fn.fnamemodify(path, ":e")
+  local prefix = stem .. "-"
+  local plen = #prefix
+  local pat = "^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%." .. vim.pesc(ext) .. "$"
+  local made_dir = false
+  while true do
+    local name, kind = uv.fs_scandir_next(handle)
+    if not name then
+      break
+    end
+    if kind == nil then
+      local st = uv.fs_lstat(root .. "/" .. name)
+      kind = st and st.type or "unknown"
+    end
+    if kind == "file" and sub(name, 1, plen) == prefix then
+      local stamp = match(sub(name, plen + 1), pat)
       if stamp then
-        vim.fn.mkdir(dir, "p")
+        if not made_dir then
+          vim.fn.mkdir(dir, "p")
+          made_dir = true
+        end
         -- Never replace a version already there; number it like a same-second save.
         local dest, n = ("%s/%s.%s"):format(dir, stamp, ext), 2
-        while vim.uv.fs_stat(dest) do
+        while uv.fs_stat(dest) do
           dest, n = ("%s/%s-%d.%s"):format(dir, stamp, n, ext), n + 1
         end
-        vim.uv.fs_rename(root .. "/" .. name, dest)
+        uv.fs_rename(root .. "/" .. name, dest)
       end
     end
   end
@@ -60,23 +80,35 @@ end
 --- The versions in one document's history folder, newest first.
 ---@return docview.Version[]
 function M.versions_in(dir)
-  local list = {}
-  if vim.fn.isdirectory(dir) == 1 then
-    for name, kind in vim.fs.dir(dir) do
+  local list, count = {}, 0
+  local handle = uv.fs_scandir(dir)
+  if handle then
+    while true do
+      local name, kind = uv.fs_scandir_next(handle)
+      if not name then
+        break
+      end
+      if kind == nil then
+        local st = uv.fs_lstat(dir .. "/" .. name)
+        kind = st and st.type or "unknown"
+      end
       local time = kind == "file" and M.time_of(name)
       if time then
         -- Saves within the same second are numbered: <stamp>-2.<ext>, <stamp>-3.<ext>, …
-        local n = tonumber(name:match("^%d+%-%d+%-(%d+)%.") or "1")
-        list[#list + 1] = { file = dir .. "/" .. name, time = time, n = n }
+        local n = tonumber(match(name, "^%d+%-%d+%-(%d+)%.")) or 1
+        count = count + 1
+        list[count] = { file = dir .. "/" .. name, time = time, n = n }
       end
     end
   end
-  table.sort(list, function(a, b)
-    if a.time ~= b.time then
-      return a.time > b.time
-    end
-    return a.n > b.n
-  end)
+  if count > 1 then
+    table.sort(list, function(a, b)
+      if a.time ~= b.time then
+        return a.time > b.time
+      end
+      return a.n > b.n
+    end)
+  end
   return list
 end
 
@@ -90,9 +122,12 @@ end
 
 --- Whether two files hold the same bytes, read a piece at a time (documents can be large).
 function M.same_content(a, b)
-  local sa, sb = vim.uv.fs_stat(a), vim.uv.fs_stat(b)
+  local sa, sb = uv.fs_stat(a), uv.fs_stat(b)
   if not (sa and sb and sa.size == sb.size) then
     return false
+  end
+  if sa.size == 0 or (sa.ino and sb.ino and sa.ino == sb.ino and sa.dev == sb.dev) then
+    return true
   end
   local fa, fb = io.open(a, "rb"), io.open(b, "rb")
   local same = fa ~= nil and fb ~= nil
@@ -116,31 +151,35 @@ local same_content = M.same_content
 --- Saves the version of `path` currently on disk to its history. Returns the backup's path
 --- (an existing one if the newest backup is identical), or nil and an error.
 function M.backup(path)
-  if not vim.uv.fs_stat(path) then
+  if not uv.fs_stat(path) then
     return nil, "file not found"
   end
   local dir = M.dir(path)
   vim.fn.mkdir(dir, "p")
-  vim.fn.writefile({ path }, dir .. "/source")
-  local latest = M.versions(path)[1]
+  local source_file = dir .. "/source"
+  if not uv.fs_stat(source_file) then
+    vim.fn.writefile({ path }, source_file)
+  end
+  adopt_legacy(path, dir)
+  local latest = M.versions_in(dir)[1]
   if latest and same_content(latest.file, path) then
     return latest.file
   end
   local ext, stamp = vim.fn.fnamemodify(path, ":e"), os.date("%Y%m%d-%H%M%S")
   local file, n = ("%s/%s.%s"):format(dir, stamp, ext), 2
-  while vim.uv.fs_stat(file) do
+  while uv.fs_stat(file) do
     file, n = ("%s/%s-%d.%s"):format(dir, stamp, n, ext), n + 1
   end
-  local ok, err = vim.uv.fs_copyfile(path, file)
+  local ok, err = uv.fs_copyfile(path, file)
   if not ok then
     return nil, err
   end
   return file
 end
 
-function M.label(time)
-  local ago, now = "", os.time()
-  local d = now - time
+function M.label(time, now)
+  local ago = ""
+  local d = (now or os.time()) - time
   if d < 60 then
     ago = "just now"
   elseif d < 3600 then
@@ -174,7 +213,7 @@ local function document_text(file, ext, cb)
   local opts = { text = true, timeout = require("docview").config.timeout }
   local ok = pcall(vim.system, { "pandoc", "--from=" .. from, "--to=gfm", "--wrap=none", file }, opts, function(r)
     vim.schedule(function()
-      if r.code == 0 then
+      if r.code == 0 and (r.signal or 0) == 0 then
         cb(vim.split(r.stdout, "\n", { plain = true }), "markdown")
       else
         viewer_text()
@@ -250,9 +289,11 @@ function M.restore(path, version, opts)
       return
     end
   end
-  local saved, err = M.backup(path)
-  if not saved then
-    return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
+  if vim.uv.fs_stat(path) then
+    local saved, err = M.backup(path)
+    if not saved then
+      return notify("not restored: could not save the current version: " .. err, vim.log.levels.ERROR)
+    end
   end
   -- A short temporary name: the document's own name plus a suffix can be too long for the
   -- filesystem (a name near the 255-byte limit could never be restored).
@@ -306,12 +347,14 @@ function M.pick(arg)
     return notify(("%s has no saved versions yet (they are made when you save an edit)"):format(name))
   end
 
+  local now = os.time()
   local ok, Snacks = pcall(require, "snacks")
   if not ok or not Snacks.picker then
-    local items = vim.tbl_map(function(v)
-      local when, ago = M.label(v.time)
-      return { version = v, text = ("%s (%s)"):format(when, ago) }
-    end, versions)
+    local items = {}
+    for i, v in ipairs(versions) do
+      local when, ago = M.label(v.time, now)
+      items[i] = { version = v, text = ("%s (%s)"):format(when, ago) }
+    end
     return vim.ui.select(items, {
       prompt = "History of " .. name,
       format_item = function(item)
@@ -335,7 +378,7 @@ function M.pick(arg)
 
   local items = { { file = path, text = "current version", current = true, preview_title = name .. " · current" } }
   for _, v in ipairs(versions) do
-    local when, ago = M.label(v.time)
+    local when, ago = M.label(v.time, now)
     items[#items + 1] = { file = v.file, text = when, ago = ago, version = v, preview_title = name .. " · " .. when }
   end
   local function with_version(fn)

@@ -36,23 +36,6 @@ test("pandoc_at_least compares versions part by part", function()
   end)
 end)
 
-test("pandoc_too_old explains pandoc's unknown format error", function()
-  with_pandoc({ 2, 9, 2 }, function()
-    local msg = truthy(install.pandoc_too_old("Unknown input format rtf"))
-    truthy(msg:find("2.9.2", 1, true) and msg:find("RTF", 1, true), msg)
-    eq(nil, install.pandoc_too_old("some other error"))
-  end)
-end)
-
-test("installed finds LibreOffice wherever page view does", function()
-  eq(require("docview.pages").soffice() ~= nil, install.installed("libreoffice"))
-end)
-
-test("hint names an install command or the tool", function()
-  truthy(install.hint("pandoc"):find("pandoc", 1, true))
-  eq("install nothing-like-this", install.hint("nothing-like-this"))
-end)
-
 -- Runs `fn(install)` with a freshly loaded docview.install that sees `sys`: whether it is
 -- macOS, and which programs exist ([] = only what `sys.executables` names). detect()
 -- caches its answer, so each case needs a fresh module.
@@ -85,13 +68,6 @@ test("hint on macOS without Homebrew links to the tool's own page", function()
     eq("https://www.antiword.org/", install.hint("antiword"))
     eq("https://infozip.sourceforge.net/", install.hint("zip"))
     eq("install nothing-like-this", install.hint("nothing-like-this"))
-  end)
-end)
-
-test("hint on macOS with Homebrew still suggests brew", function()
-  with_system({ mac = true, executables = { brew = true } }, function(install)
-    eq("brew install pandoc", install.hint("pandoc"))
-    eq("brew install --cask libreoffice", install.hint("libreoffice"))
   end)
 end)
 

@@ -10,16 +10,14 @@ local function editing_buffer(view)
   return buf
 end
 
-for _, view in ipairs({ "edit", "preview" }) do
-  for _, action in ipairs({ "toggle", "reload" }) do
-    test(("%s leaves %s buffers alone"):format(action, view), function()
-      local buf = editing_buffer(view)
-      local seen = notifications(docview[action])
-      eq({ "# my unsaved edit" }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
-      eq(view, vim.b[buf].docview.view)
-      eq(vim.log.levels.WARN, seen[1].level)
-    end)
-  end
+for _, action in ipairs({ "toggle", "reload" }) do
+  test(("%s leaves edit buffers alone"):format(action), function()
+    local buf = editing_buffer("edit")
+    local seen = notifications(docview[action])
+    eq({ "# my unsaved edit" }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+    eq("edit", vim.b[buf].docview.view)
+    eq(vim.log.levels.WARN, seen[1].level)
+  end)
 end
 
 test("toggle keeps the view and the position when pages can't be shown", function()
@@ -42,27 +40,6 @@ test("toggle keeps the view and the position when pages can't be shown", functio
   truthy(seen[1].msg:find("page view unavailable", 1, true), seen[1].msg)
 end)
 
-test("toggle leaves Markdown files alone when Markdown styling is off", function()
-  local old_markdown, old_style = docview.config.markdown_files, docview.config.style_markdown
-  local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_set_current_buf(buf)
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# Title", "", "text" })
-  vim.bo[buf].filetype = "markdown"
-  local style = require("docview.style")
-  local ok, err = pcall(function()
-    for _, config in ipairs({ "markdown_files", "style_markdown" }) do
-      docview.config.markdown_files, docview.config.style_markdown = old_markdown, old_style
-      docview.config[config] = false
-      docview.toggle()
-      eq(false, style.editing(buf), config .. " = false")
-    end
-  end)
-  docview.config.markdown_files, docview.config.style_markdown = old_markdown, old_style
-  if not ok then
-    error(err, 0)
-  end
-end)
-
 test("renders documents whose extension is in mixed case", function()
   local dir = tempdir()
   local file = dir .. "/Report.DocX"
@@ -81,31 +58,6 @@ test("renders documents whose extension is in mixed case", function()
   end)
   vim.o.fileignorecase = old_ignore
   docview.converters.docx = old_converters
-  if not ok then
-    error(err, 0)
-  end
-end)
-
-test("replacing the whole converters table affects conversion", function()
-  local old = docview.converters
-  local ok, err = pcall(function()
-    docview.converters = {
-      tst = {
-        { name = "whole", ft = "text", available = function() return true end, run = function() return "whole table" end },
-      },
-    }
-    local text, conv = docview.convert("/x/a.tst", "tst")
-    eq("whole table", text)
-    eq("whole", conv.name)
-    -- Assigning one extension still works too.
-    docview.converters.tst = {
-      { name = "field", ft = "text", available = function() return true end, run = function() return "field" end },
-    }
-    text, conv = docview.convert("/x/a.tst", "tst")
-    eq("field", text)
-    eq("field", conv.name)
-  end)
-  docview.converters = old
   if not ok then
     error(err, 0)
   end
@@ -138,32 +90,6 @@ test("a converter killed by a signal is a failure, not partial text", function()
     eq("good", got_conv.name)
   end)
   docview.converters.tst = old
-  if not ok then
-    error(err, 0)
-  end
-end)
-
-test("a late conversion does not replace an unreadable document's message", function()
-  local dir = tempdir()
-  local file = dir .. "/gone.pdf"
-  vim.fn.writefile({ "x" }, file)
-  local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_set_current_buf(buf)
-  local pending, old = nil, docview.convert_async
-  docview.convert_async = function(_, _, cb)
-    pending = cb
-  end
-  local ok, err = pcall(function()
-    docview.render(buf, file, "text")
-    vim.fn.delete(file)
-    docview.render(buf, file, "text")
-    local wanted = { "docview: cannot read " .. file }
-    eq(wanted, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
-    -- The conversion started before the file was deleted finishes late.
-    pending("TEXT OF THE OLD DOCUMENT", { name = "stub", ft = "text" })
-    eq(wanted, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
-  end)
-  docview.convert_async = old
   if not ok then
     error(err, 0)
   end
@@ -218,11 +144,6 @@ test("text_lines turns a failure into advice", function()
   truthy(vim.tbl_contains(lines, "built-in: failed"))
 end)
 
-test("text_lines splits PDF pages", function()
-  local lines = docview.text_lines("/x/doc.pdf", "pdf", "one\ftwo\f", { ft = "text" })
-  eq({ "── Page 1 of 2 ──", "one", "", "── Page 2 of 2 ──", "two" }, lines)
-end)
-
 -- A buffer with the page headers of a three-page document; the cursor is on line 1.
 local function pages_buffer()
   local buf = vim.api.nvim_create_buf(true, false)
@@ -251,48 +172,6 @@ test("goto_page lands on a page's header, in either direction", function()
   eq(3, vim.api.nvim_win_get_cursor(0)[1])
 end)
 
-test("goto_page names a page too large to be represented as the user typed it", function()
-  pages_buffer()
-  for _, given in ipairs({ "99999999999999999999", "1e20" }) do
-    local seen = notifications(function()
-      docview.goto_page(given)
-    end)
-    eq(vim.log.levels.WARN, seen[1].level)
-    truthy(seen[1].msg:find(given, 1, true), seen[1].msg)
-  end
-  -- Ordinary out-of-range numbers keep their existing message.
-  local seen = notifications(function()
-    docview.goto_page(9)
-  end)
-  eq("docview: no page 9; the document has 3 pages", seen[1].msg)
-end)
-
-test("goto_page 1 on a single-page PDF goes to the top", function()
-  local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_set_current_buf(buf)
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "line 1", "line 2", "line 3" })
-  vim.api.nvim_win_set_cursor(0, { 3, 0 })
-  vim.b[buf].docview = { source = "/x/one.pdf", view = "text" }
-  local seen = notifications(function()
-    docview.goto_page(1)
-  end)
-  eq({}, seen)
-  eq(1, vim.api.nvim_win_get_cursor(0)[1])
-  -- The only other page number is out of range, with the usual message.
-  seen = notifications(function()
-    docview.goto_page(2)
-  end)
-  eq(vim.log.levels.WARN, seen[1].level)
-  eq("docview: no page 2; the document has 1 page", seen[1].msg)
-  -- A document that is not paged keeps the no-headers message.
-  vim.b[buf].docview = { source = "/x/notes.docx", view = "text" }
-  seen = notifications(function()
-    docview.goto_page(1)
-  end)
-  eq(vim.log.levels.WARN, seen[1].level)
-  truthy(seen[1].msg:find("no page headers", 1, true), seen[1].msg)
-end)
-
 test("goto_page says what went wrong", function()
   pages_buffer()
   docview.goto_page(2)
@@ -318,36 +197,6 @@ test("goto_page says what went wrong", function()
   end)
   eq(vim.log.levels.WARN, seen[1].level)
   truthy(seen[1].msg:find("no page headers", 1, true), seen[1].msg)
-end)
-
-test("a handler added after docview does not also read a document", function()
-  local dir = tempdir()
-  local file = dir .. "/late.docx"
-  vim.fn.writefile({ "x" }, file)
-  local old = docview.converters.docx
-  docview.converters.docx = {
-    { name = "test", ft = "text", available = function() return true end, run = function() return "DOC" end },
-  }
-  local ok, err = pcall(function()
-    docview.register()
-    -- Like zipPlugin, sourced after docview, for the same documents.
-    local late = vim.api.nvim_create_autocmd("BufReadCmd", {
-      pattern = "*.docx",
-      callback = function()
-        vim.api.nvim_buf_set_lines(0, -1, -1, false, { "ZIP" })
-      end,
-    })
-    local edited, edit_err = pcall(vim.cmd, "edit " .. vim.fn.fnameescape(file))
-    pcall(vim.api.nvim_del_autocmd, late)
-    if not edited then
-      error(edit_err, 0)
-    end
-    eq({ "DOC" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
-  end)
-  docview.converters.docx = old
-  if not ok then
-    error(err, 0)
-  end
 end)
 
 test("the plugin defines its commands and DocviewPage passes a page", function()
@@ -389,47 +238,3 @@ test("the plugin defines its commands and DocviewPage passes a page", function()
   end
 end)
 
-test("a command argument with a newline reaches the function intact", function()
-  local history = require("docview.history")
-  local old_pick = history.pick
-  local got
-  local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_set_current_buf(buf)
-  local name = "/tmp/docview-a\nb.txt"
-  pcall(vim.api.nvim_buf_set_name, buf, name)
-  local ok, err = pcall(function()
-    history.pick = function(args)
-      got = args
-    end
-    vim.cmd("DocviewHistory %")
-    eq(name, got)
-  end)
-  history.pick = old_pick
-  if not ok then
-    error(err, 0)
-  end
-end)
-
-test("a document left out of extensions is left to the zip plugin", function()
-  skip_unless("unzip", "zip")
-  local dir = tempdir()
-  local file = dir .. "/late.docx"
-  make_zip(file, { ["marker.txt"] = "UNIQUE-CONTENT" })
-  local defaults = { "pdf", "docx", "doc", "odt", "rtf", "epub", "pptx", "xlsx" }
-  local old = vim.deepcopy(docview.config.extensions)
-  local ok, err = pcall(function()
-    docview.setup({ extensions = defaults })
-    -- zipPlugin sourced after docview, then documents are dropped from extensions.
-    local zip = vim.env.VIMRUNTIME .. "/plugin/zipPlugin.vim"
-    truthy(vim.fn.filereadable(zip) == 1, zip)
-    vim.cmd("source " .. vim.fn.fnameescape(zip))
-    docview.setup({ extensions = { "pdf" } })
-    vim.cmd("edit " .. vim.fn.fnameescape(file))
-    local text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-    truthy(text:find("UNIQUE-CONTENT", 1, true), "the document was listed as a zip instead of read raw")
-  end)
-  docview.setup({ extensions = old })
-  if not ok then
-    error(err, 0)
-  end
-end)

@@ -5,6 +5,33 @@ local M = {}
 
 local docview = require("docview")
 
+local str_find, str_sub, str_byte = string.find, string.sub, string.byte
+
+local function is_blank(s, first, last)
+  for i = first or 1, last or #s do
+    local b = str_byte(s, i)
+    if b ~= 32 and (b < 9 or b > 13) then
+      return false
+    end
+  end
+  return true
+end
+
+local function append_lines(out, n, s, first, last)
+  local pos = first
+  while true do
+    local nl = str_find(s, "\n", pos, true)
+    if not nl or nl > last then
+      n = n + 1
+      out[n] = str_sub(s, pos, last)
+      return n
+    end
+    n = n + 1
+    out[n] = str_sub(s, pos, nl - 1)
+    pos = nl + 1
+  end
+end
+
 -- Page headers look the same in both views; in the page view they are centred.
 local page_pattern = [[^\s*── Page \d\+ of \d\+ ──]]
 
@@ -172,36 +199,58 @@ local install_hints = {
   xlsx = "zip",
 }
 
-local function paginate(text)
-  local pages = vim.split(text, "\f", { plain = true })
-  if #pages > 1 and pages[#pages]:match("^%s*$") then
-    table.remove(pages)
+local function paginate_lines(text)
+  local ff = str_find(text, "\f", 1, true)
+  if not ff then
+    return nil
   end
-  if #pages <= 1 then
-    return text
+  local starts, stops, count = { 1 }, { ff - 1 }, 1
+  local pos = ff + 1
+  while true do
+    local next_ff = str_find(text, "\f", pos, true)
+    count = count + 1
+    if not next_ff then
+      starts[count], stops[count] = pos, #text
+      break
+    end
+    starts[count], stops[count] = pos, next_ff - 1
+    pos = next_ff + 1
   end
-  local out = {}
-  for i, page in ipairs(pages) do
-    -- The same as page:gsub("^\n+", ""):gsub("%s+$", ""), without scanning it twice.
-    local first = page:find("[^\n]")
-    if not first then
-      page = ""
+  if count > 1 and is_blank(text, starts[count], stops[count]) then
+    count = count - 1
+  end
+  if count <= 1 then
+    return nil
+  end
+  local out, n = {}, 0
+  for i = 1, count do
+    local first, last = starts[i], stops[i]
+    while first <= last and str_byte(text, first) == 10 do
+      first = first + 1
+    end
+    n = n + 1
+    out[n] = ("── Page %d of %d ──"):format(i, count)
+    if first > last then
+      n = n + 1
+      out[n] = ""
     else
-      local last = #page
       while last >= first do
-        local byte = page:byte(last)
-        if byte ~= 32 and byte ~= 9 and byte ~= 10 and byte ~= 11 and byte ~= 12 and byte ~= 13 then
+        local byte = str_byte(text, last)
+        if byte ~= 32 and (byte < 9 or byte > 13) then
           break
         end
         last = last - 1
       end
-      page = page:sub(first, last)
+      n = append_lines(out, n, text, first, last)
     end
-    out[#out + 1] = ("── Page %d of %d ──"):format(i, #pages)
-    out[#out + 1] = page
-    out[#out + 1] = ""
+    n = n + 1
+    out[n] = ""
   end
-  return table.concat(out, "\n")
+  while n > 1 and is_blank(out[n]) do
+    out[n] = nil
+    n = n - 1
+  end
+  return out
 end
 
 --- What to install for a text view of `ext` files, e.g. "sudo apt install pandoc".
@@ -276,8 +325,13 @@ function M.convert_async(path, ext, cb)
       return fail(ok and err or text)
     end
     local function start(done)
+      local argv_ok, argv = pcall(conv.argv, path)
+      if not argv_ok then
+        done()
+        return fail(argv)
+      end
       local opts = { text = true, timeout = docview.config.timeout, env = conv.env }
-      local ok, err = pcall(vim.system, conv.argv(path), opts, function(r)
+      local ok, err = pcall(vim.system, argv, opts, function(r)
         vim.schedule(function()
           done()
           -- vim.system kills a process that runs past the timeout and reports code 124. A
@@ -317,17 +371,27 @@ end
 function M.text_lines(path, ext, text, conv)
   if text then
     -- Drop a UTF-8 byte-order mark (LibreOffice writes one) and Windows line endings.
-    text = text:gsub("^\239\187\191", "")
+    if str_byte(text, 1) == 239 and str_byte(text, 2) == 187 and str_byte(text, 3) == 191 then
+      text = str_sub(text, 4)
+    end
     -- Most text has no carriage returns; gsub would still scan all of it.
-    if text:find("\r", 1, true) then
+    if str_find(text, "\r", 1, true) then
       text = text:gsub("\r\n?", "\n")
     end
     if ext == "pdf" then
-      text = paginate(text)
+      local lines = paginate_lines(text)
+      if lines then
+        return lines, conv.ft, conv.reflow
+      end
     end
-    local lines = vim.split(vim.trim(text) == "" and "(no text found in document)" or text, "\n", { plain = true })
-    while #lines > 1 and lines[#lines]:match("^%s*$") do
-      lines[#lines] = nil
+    if is_blank(text) then
+      return { "(no text found in document)" }, conv.ft, conv.reflow
+    end
+    local lines = {}
+    local n = append_lines(lines, 0, text, 1, #text)
+    while n > 1 and is_blank(lines[n]) do
+      lines[n] = nil
+      n = n - 1
     end
     return lines, conv.ft, conv.reflow
   end
@@ -351,51 +415,64 @@ end
 
 --- Sets the viewer keymaps on `buf`, except the ones named in `skip`.
 function M.set_keymaps(buf, skip)
-  local km = vim.deepcopy(docview.config.keymaps)
-  for _, name in ipairs(skip or {}) do
-    km[name] = nil
+  local km = docview.config.keymaps
+  local skipped
+  if skip and #skip > 0 then
+    skipped = {}
+    for _, name in ipairs(skip) do
+      skipped[name] = true
+    end
   end
-  local function map(lhs, rhs, desc)
+  local function map(name, rhs, desc)
+    local lhs = not (skipped and skipped[name]) and km[name]
     if lhs then
       vim.keymap.set("n", lhs, rhs, { buffer = buf, silent = true, desc = desc })
     end
   end
-  map(km.edit, function()
+  map("edit", function()
     require("docview.edit").start(buf)
   end, "Edit document")
-  map(km.history, function()
+  map("history", function()
     require("docview.history").pick()
   end, "Earlier versions")
-  map(km.next_page, function()
+  map("next_page", function()
+    local found = 0
     for _ = 1, vim.v.count1 do
-      vim.fn.search(page_pattern, "W")
+      found = vim.fn.search(page_pattern, "W")
     end
-    vim.cmd("normal! zt")
+    if found > 0 then
+      vim.cmd("normal! zt")
+    end
   end, "Next page")
-  map(km.prev_page, function()
+  map("prev_page", function()
+    local found = 0
     for _ = 1, vim.v.count1 do
-      vim.fn.search(page_pattern, "bW")
+      found = vim.fn.search(page_pattern, "bW")
     end
-    vim.cmd("normal! zt")
+    if found > 0 then
+      vim.cmd("normal! zt")
+    end
   end, "Previous page")
-  map(km.goto_page, function()
+  map("goto_page", function()
     docview.goto_page(vim.v.count > 0 and vim.v.count or nil)
   end, "Go to page")
-  map(km.open_external, docview.open_external, "Open in default application")
-  map(km.toggle_view, docview.toggle, "Switch between pages and text")
-  map(km.zoom_in, function()
+  map("open_external", docview.open_external, "Open in default application")
+  map("toggle_view", docview.toggle, "Switch between pages and text")
+  map("zoom_in", function()
     require("docview.pages").zoom(buf, 0.2 * vim.v.count1)
   end, "Zoom in")
-  map(km.zoom_out, function()
+  map("zoom_out", function()
     require("docview.pages").zoom(buf, -0.2 * vim.v.count1)
   end, "Zoom out")
-  map(km.zoom_reset, function()
+  map("zoom_reset", function()
     require("docview.pages").zoom(buf, 0)
   end, "Reset zoom")
 end
 
 local function set_lines(buf, lines)
-  vim.bo[buf].modifiable = true
+  if not vim.bo[buf].modifiable then
+    vim.bo[buf].modifiable = true
+  end
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
@@ -436,11 +513,14 @@ local function show_text(buf, path, note, on_done)
   docview.set_keymaps(buf)
   docview.convert_async(path, ext, function(text, conv)
     -- Skip if the buffer is gone, switched to pages or editing, or loading again.
-    local state = vim.api.nvim_buf_is_valid(buf) and vim.b[buf].docview
-    if text_jobs[buf] ~= job or not state or state.view ~= "text" then
+    if text_jobs[buf] ~= job then
       return
     end
     text_jobs[buf] = nil
+    local state = vim.api.nvim_buf_is_valid(buf) and vim.b[buf].docview
+    if not state or state.view ~= "text" then
+      return
+    end
     local lines, ft = docview.text_lines(path, ext, text, conv)
     finish(lines, ft, text and conv or nil)
   end)
@@ -490,7 +570,9 @@ function M.render(buf, path, view, on_done)
   if package.loaded["docview.edit"] then
     require("docview.edit").stop(buf)
   end
-  require("docview.style").stop(buf)
+  if package.loaded["docview.style"] then
+    require("docview.style").stop(buf)
+  end
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].swapfile = false
 
@@ -633,9 +715,9 @@ function M.reload()
   if not state then
     return
   end
-  local view, win = vim.fn.winsaveview(), vim.api.nvim_get_current_win()
-  docview.render(vim.api.nvim_get_current_buf(), state.source, state.view, function()
-    if vim.api.nvim_win_is_valid(win) then
+  local buf, view, win = vim.api.nvim_get_current_buf(), vim.fn.winsaveview(), vim.api.nvim_get_current_win()
+  docview.render(buf, state.source, state.view, function()
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
       vim.api.nvim_win_call(win, function()
         vim.fn.winrestview(view)
       end)

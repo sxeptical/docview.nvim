@@ -55,7 +55,8 @@ function M.check()
   end
 
   vim.health.start("docview: text view")
-  for _, ext in ipairs(docview.config.extensions) do
+  for _, raw_ext in ipairs(docview.config.extensions) do
+    local ext = raw_ext:lower()
     local available, missing = {}, {}
     for _, conv in ipairs(docview.converters[ext] or {}) do
       if not conv.mac_only or vim.fn.has("mac") == 1 then
@@ -70,8 +71,9 @@ function M.check()
       vim.health.ok(msg)
     else
       local how = docview.install_hint(ext)
-      vim.health.warn(("." .. ext .. ": no converter available (one of: %s)%s"):format(
-        table.concat(missing, ", "),
+      local list = #missing > 0 and (" (one of: %s)"):format(table.concat(missing, ", ")) or ""
+      vim.health.warn(("." .. ext .. ": no converter available%s%s"):format(
+        list,
         how and ("; " .. how) or ""
       ))
     end

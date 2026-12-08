@@ -6,31 +6,33 @@ vim.g.loaded_docview = true
 -- Autocmds are cheap; the converters are only required when a document is opened.
 require("docview").register()
 
-vim.api.nvim_create_user_command("DocviewOpen", function()
+local cmd = vim.api.nvim_create_user_command
+
+cmd("DocviewOpen", function()
   require("docview").open_external()
 end, { desc = "Open the current document in its default application" })
 
-vim.api.nvim_create_user_command("DocviewReload", function()
+cmd("DocviewReload", function()
   require("docview").reload()
 end, { desc = "Re-convert the current document" })
 
-vim.api.nvim_create_user_command("DocviewInfo", function()
+cmd("DocviewInfo", function()
   require("docview").info()
 end, { desc = "Show which converter rendered the current document" })
 
-vim.api.nvim_create_user_command("DocviewEdit", function()
+cmd("DocviewEdit", function()
   require("docview.edit").start(0)
 end, { desc = "Edit the current document as Markdown (Word, ODT, RTF) or CSV (Excel)" })
 
-vim.api.nvim_create_user_command("DocviewHistory", function(o)
+cmd("DocviewHistory", function(o)
   require("docview.history").pick(o.args)
 end, { nargs = "?", complete = "file", desc = "Earlier versions of a document: open, compare or restore them" })
 
-vim.api.nvim_create_user_command("DocviewToggle", function()
+cmd("DocviewToggle", function()
   require("docview").toggle()
 end, { desc = "Switch between page images and text" })
 
-vim.api.nvim_create_user_command("DocviewPage", function(o)
+cmd("DocviewPage", function(o)
   require("docview").goto_page(o.fargs[1])
 end, { nargs = "?", desc = "Go to a page of the current document; without a number, it asks for one" })
 
@@ -39,11 +41,16 @@ local function clear_cache(bang)
   local cache = require("docview.cache")
   cache.prune(function(pruned)
     if not bang then
-      return vim.notify("docview: " .. cache.describe(pruned))
+      if pruned then
+        vim.notify("docview: " .. cache.describe(pruned))
+      end
+      return
     end
     cache.clear(function(report, kept)
-      for k, v in pairs(pruned) do
-        report[k] = report[k] + v
+      if pruned then
+        for k, v in pairs(pruned) do
+          report[k] = report[k] + v
+        end
       end
       local msg = ("docview: cleared %s (%s)"):format(vim.fn.fnamemodify(cache.root(), ":~"), cache.describe(report))
       if kept > 0 then
@@ -54,12 +61,12 @@ local function clear_cache(bang)
   end)
 end
 
-vim.api.nvim_create_user_command("DocviewClearCache", function(o)
+cmd("DocviewClearCache", function(o)
   clear_cache(o.bang)
 end, { bang = true, desc = "Clean up old cached pages and backups now; with ! delete all cached pages not in use" })
 
 -- The old name of :DocviewClearCache without !.
-vim.api.nvim_create_user_command("DocviewCleanCache", function()
+cmd("DocviewCleanCache", function()
   vim.notify("docview: :DocviewCleanCache is now :DocviewClearCache", vim.log.levels.WARN)
   clear_cache(false)
 end, { desc = "Deprecated: use :DocviewClearCache" })

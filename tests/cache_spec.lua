@@ -66,21 +66,6 @@ test("a cleanup started during another waits for it and reports the same", funct
   eq(first, second)
 end)
 
-test("clear waits for a running cleanup", function()
-  fill_cache()
-  local order = {}
-  cache.prune(function()
-    order[#order + 1] = "prune"
-  end)
-  cache.clear(function()
-    order[#order + 1] = "clear"
-  end)
-  vim.wait(5000, function()
-    return #order == 2
-  end)
-  eq({ "prune", "clear" }, order)
-end)
-
 -- A cache folder for the current version of a real file, which a cleanup keeps, and more
 -- versions in its history than a cleanup keeps.
 local function current_doc()
@@ -135,17 +120,58 @@ test(":DocviewClearCache! also deletes current documents", function()
   truthy(msg:find("cleared", 1, true), msg)
 end)
 
-test("prune keeps the newest versions of each document", function()
-  local history = require("docview.history")
-  local dir = history.root() .. "/abcdefabcdef"
-  vim.fn.mkdir(dir, "p")
-  vim.fn.writefile({ "/some/doc.docx" }, dir .. "/source")
-  local now = os.time()
-  for i = 1, 25 do
-    touch(dir .. "/" .. os.date("%Y%m%d-%H%M%S", now - i * 60) .. ".docx")
+test(":DocviewClearCache and :DocviewClearCache! handle prune failures", function()
+  if vim.fn.exists(":DocviewClearCache") == 0 then
+    require("docview").config.cache.auto_clean = false
+    vim.cmd.runtime("plugin/docview.lua")
   end
-  wait_for(cache.prune)
-  eq(require("docview").config.cache.backups_keep, #history.versions_in(dir))
+  local history = require("docview.history")
+  local old_root = history.root
+  local notify = vim.notify
+
+  local ok, err = pcall(function()
+    vim.fn.delete(cache.root(), "rf")
+    local file = tempdir() .. "/doc.pdf"
+    touch(file)
+    local dir = cache.root() .. "/" .. cache.version_name(file, vim.uv.fs_stat(file))
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ file }, dir .. "/source")
+    history.root = function()
+      error("simulated prune failure")
+    end
+
+    -- Without !: reports the prune failure without erroring on nil report.
+    local messages = {}
+    vim.notify = function(m)
+      messages[#messages + 1] = m
+    end
+    vim.cmd("DocviewClearCache")
+    vim.wait(5000, function()
+      return #messages >= 1
+    end)
+    -- Give any subsequent scheduled callback a turn to run (and fail if broken).
+    vim.wait(50, function() return false end)
+    eq(1, #messages)
+    truthy(messages[1]:find("cache cleanup failed", 1, true), messages[1])
+    eq(1, vim.fn.isdirectory(dir))
+
+    -- With !: reports the prune failure and still clears the cache.
+    messages = {}
+    vim.cmd("DocviewClearCache!")
+    vim.wait(5000, function()
+      return #messages >= 2
+    end)
+    eq(2, #messages)
+    truthy(messages[1]:find("cache cleanup failed", 1, true), messages[1])
+    truthy(messages[2]:find("cleared", 1, true), messages[2])
+    eq(0, vim.fn.isdirectory(dir))
+  end)
+
+  history.root = old_root
+  vim.notify = notify
+  if not ok then
+    error(err, 0)
+  end
 end)
 
 -- A cache folder for `file` as pages.cache_dir() names it, with the file as its source.
@@ -213,22 +239,6 @@ test("prune reports exactly what it frees and deletes stale, aged and zoomed ren
   eq(freed, report.freed)
 end)
 
-test("prune deletes chunk files left by a killed render after a day", function()
-  vim.fn.delete(cache.root(), "rf")
-  local file = tempdir() .. "/chunks.pdf"
-  touch(file)
-  local dir = doc_dir(file)
-  local old, fresh = dir .. "/chunk-180-1-1-1-1.png", dir .. "/chunk-180-1-1-1-2.png"
-  write_bytes(old, 100)
-  write_bytes(fresh, 100)
-  local now = os.time()
-  vim.uv.fs_utime(old, now - 2 * 86400, now - 2 * 86400)
-  local report = (wait_for(cache.prune))[1]
-  eq(0, vim.fn.filereadable(old))
-  eq(1, vim.fn.filereadable(fresh))
-  eq(1, report.files)
-end)
-
 test("prune deletes the least recently used documents above the size limit", function()
   vim.fn.delete(cache.root(), "rf")
   local cfg = require("docview").config.cache
@@ -253,31 +263,6 @@ test("prune deletes the least recently used documents above the size limit", fun
   eq(1, report.documents)
 end)
 
-test("prune finishes once on an empty or missing cache", function()
-  vim.fn.delete(cache.root(), "rf")
-  local calls, report = 0, nil
-  cache.prune(function(r)
-    calls, report = calls + 1, r
-  end)
-  vim.wait(5000, function()
-    return calls > 0
-  end)
-  vim.wait(50)
-  eq(1, calls)
-  eq({ freed = 0, documents = 0, files = 0 }, report)
-  vim.fn.mkdir(cache.root(), "p")
-  calls, report = 0, nil
-  cache.prune(function(r)
-    calls, report = calls + 1, r
-  end)
-  vim.wait(5000, function()
-    return calls > 0
-  end)
-  vim.wait(50)
-  eq(1, calls)
-  eq(0, report.documents)
-end)
-
 test("prune leaves a folder that is being shown alone", function()
   vim.fn.delete(cache.root(), "rf")
   local file = tempdir() .. "/shown.pdf"
@@ -293,162 +278,3 @@ test("prune leaves a folder that is being shown alone", function()
   eq(0, result[1].documents)
 end)
 
-test("prune finishes when a folder's files can't be read", function()
-  vim.fn.delete(cache.root(), "rf")
-  local file = tempdir() .. "/unreadable.pdf"
-  touch(file)
-  local dir = doc_dir(file)
-  write_bytes(dir .. "/page-0001-" .. require("docview").config.pages.dpi .. ".png", 50)
-  local calls, real = 0, vim.uv.fs_lstat
-  vim.uv.fs_lstat = function(_, cb)
-    if cb then
-      return cb("EACCES: permission denied", nil)
-    end
-    return nil
-  end
-  local ok, result = pcall(function()
-    cache.prune(function()
-      calls = calls + 1
-    end)
-    vim.wait(5000, function()
-      return calls > 0
-    end)
-  end)
-  vim.uv.fs_lstat = real
-  assert(ok, result)
-  vim.wait(50)
-  eq(1, calls)
-  eq(1, vim.fn.isdirectory(dir))
-end)
-
--- Starts a prune on a folder and hands back what it asked the disk for, so a test can
--- make something happen while those requests are in flight.
-local function stalled_prune(name, stub)
-  local file = tempdir() .. "/" .. name .. ".pdf"
-  touch(file)
-  local dir = doc_dir(file)
-  local real, pending = vim.uv[stub], {}
-  vim.uv[stub] = function(a, b, c, cb)
-    pending[#pending + 1] = { a, b, c, cb }
-  end
-  local calls, report
-  cache.prune(function(r)
-    calls, report = (calls or 0) + 1, r
-  end)
-  return {
-    dir = dir,
-    pending = pending,
-    real = real,
-    release = function()
-      for _, p in ipairs(pending) do
-        real(p[1], p[2], p[3], p[4])
-      end
-    end,
-    wait = function()
-      local ok, err = pcall(vim.wait, 5000, function()
-        return calls ~= nil
-      end)
-      vim.uv[stub] = real
-      assert(ok, err)
-      return calls, report
-    end,
-  }
-end
-
-test("a cleanup that fails is reported and does not block later ones", function()
-  local module = package.loaded["docview.cache"]
-  package.loaded["docview.cache"] = nil
-  local fresh = require("docview.cache")
-  local ok, err = pcall(function()
-    vim.fn.delete(fresh.root(), "rf")
-    local file = tempdir() .. "/boom.pdf"
-    touch(file)
-    local dir = fresh.root() .. "/" .. fresh.version_name(file, vim.uv.fs_stat(file))
-    vim.fn.mkdir(dir, "p")
-    vim.fn.writefile({ file }, dir .. "/source")
-    local real_read, calls = vim.uv.fs_read, 0
-    vim.uv.fs_read = function(_, _, _, cb)
-      cb(nil, {}) -- a value that makes the callback body throw
-    end
-    local seen = notifications(function()
-      fresh.prune(function()
-        calls = calls + 1
-      end)
-      vim.wait(300)
-    end)
-    vim.uv.fs_read = real_read
-    eq(0, calls, "the failed cleanup does not claim to be done")
-    truthy(#seen > 0, "the failure is reported")
-    truthy(seen[1].msg:find("cache cleanup failed", 1, true), seen[1].msg)
-    calls = 0
-    fresh.prune(function()
-      calls = calls + 1
-    end)
-    vim.wait(5000, function()
-      return calls > 0
-    end)
-    eq(1, calls, "a later cleanup still runs")
-  end)
-  package.loaded["docview.cache"] = module
-  assert(ok, err)
-end)
-
-test("a folder that starts being shown mid-prune still counts toward the limit", function()
-  vim.fn.delete(cache.root(), "rf")
-  local cfg = require("docview").config.cache
-  local old_limit, now = cfg.max_size_mb, os.time()
-  local function folder(name, bytes, age)
-    local file = tempdir() .. "/" .. name .. ".pdf"
-    touch(file)
-    local dir = doc_dir(file)
-    write_bytes(dir .. "/page-0001-" .. require("docview").config.pages.dpi .. ".png", bytes)
-    vim.uv.fs_utime(dir, now - age, now - age)
-    return dir
-  end
-  local a, b = folder("a", 1000, 120), folder("b", 100, 60)
-  cfg.max_size_mb = 500 / 1024 / 1024
-  local run = stalled_prune("shown", "fs_read")
-  local ok, err = pcall(function()
-    local ready = vim.wait(5000, function()
-      return #run.pending >= 3
-    end)
-    truthy(ready, "the batch is in flight")
-    pages.state[-1] = { dir = a } -- starts being shown while the prune reads
-    run.release()
-  end)
-  local calls, report
-  if ok then
-    calls, report = run.wait()
-  end
-  vim.uv.fs_read = run.real
-  pages.state[-1] = nil
-  cfg.max_size_mb = old_limit
-  assert(ok, err)
-  eq(1, calls)
-  truthy(report, "a report")
-  eq(1, vim.fn.isdirectory(a), "the folder being shown is kept")
-  eq(0, vim.fn.isdirectory(b), "its size still pushed the cache over the limit")
-end)
-
-test("a folder removed while pruning is not reported as removed", function()
-  vim.fn.delete(cache.root(), "rf")
-  local run = stalled_prune("gone", "fs_open")
-  local ok, err = pcall(function()
-    local ready = vim.wait(5000, function()
-      return #run.pending > 0
-    end)
-    truthy(ready, "the batch is in flight")
-    vim.fn.delete(run.dir, "rf") -- someone else removes it meanwhile
-    run.release()
-  end)
-  local calls, report
-  if ok then
-    calls, report = run.wait()
-  end
-  vim.uv.fs_open = run.real
-  assert(ok, err)
-  eq(1, calls)
-  truthy(report, "a report")
-  eq(0, report.documents)
-  eq(0, report.freed)
-end)

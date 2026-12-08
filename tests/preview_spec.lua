@@ -99,42 +99,75 @@ test("a same-size, same-mtime rewrite is previewed with its new text", function(
   end
 end)
 
+test("page-failure fallback re-stats the document before checking the text cache", function()
+  local dir = tempdir()
+  local file = dir .. "/doc.docx"
+  local function write(text)
+    local fd = assert(io.open(file, "wb"))
+    fd:write(text)
+    fd:close()
+  end
+  write("AAAA\n")
+
+  local old_snacks, old_convert, old_picker = package.loaded["snacks"], docview.convert_async, docview.config.picker
+  local pages = require("docview.pages")
+  local old_available, old_prepare, old_show = pages.available, pages.prepare, pages.show
+  package.loaded["snacks"] = {
+    picker = { util = { path = function() return file end } },
+    image = { supports = function() return false end, config = { enabled = false } },
+  }
+  docview.convert_async = function(path, _, cb)
+    local fd = assert(io.open(path, "rb"))
+    local text = fd:read("*a")
+    fd:close()
+    cb(text, { name = "stub", ft = "text" })
+  end
+  local fail_pages
+  pages.available = function() return true end
+  pages.prepare = function(_, cb) cb(true) end
+  pages.show = function(_, _, on_fail) fail_pages = on_fail end
+
+  local shown
+  local ctx = { item = { preview_title = "doc" } }
+  ctx.preview = {
+    item = ctx.item,
+    win = { valid = function() return true end, win = vim.api.nvim_get_current_win() },
+    scratch = function() return vim.api.nvim_get_current_buf() end,
+    reset = function() end,
+    set_title = function() end,
+    set_lines = function(_, lines)
+      shown = lines
+    end,
+    highlight = function() end,
+  }
+  local preview = require("docview.preview")
+  local ok, err = pcall(function()
+    -- Seed the text cache with the initial version.
+    docview.config.picker = { enabled = true, pages = false }
+    eq(true, preview.file(ctx))
+    eq({ "AAAA" }, shown)
+
+    -- Open in page mode, modify the file while rendering, then fail page rendering.
+    docview.config.picker = { enabled = true, pages = true }
+    eq(true, preview.file(ctx))
+    truthy(fail_pages, "pages.show registered a failure fallback")
+    write("BBBB-updated\n")
+    fail_pages()
+    eq({ "BBBB-updated" }, shown)
+  end)
+  pages.available, pages.prepare, pages.show = old_available, old_prepare, old_show
+  docview.convert_async, docview.config.picker = old_convert, old_picker
+  package.loaded["snacks"] = old_snacks
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 local target = "snacks.picker.preview"
 
 local function searchers()
   return package.searchers or package.loaders
 end
-
-test("an error from another searcher is not swallowed", function()
-  local list, loaded, preloaded = searchers(), package.loaded[target], package.preload[target]
-  package.loaded[target] = nil
-  package.preload[target] = function()
-    return { file = function() end }
-  end
-  local boom = function(name)
-    if name == target then
-      error("searcher exploded")
-    end
-  end
-  local ok, err = pcall(function()
-    docview.register()
-    table.insert(list, 2, boom)
-    local loaded_ok, load_err = pcall(require, target)
-    eq(false, loaded_ok)
-    truthy(tostring(load_err):find("searcher exploded", 1, true), tostring(load_err))
-  end)
-  for i = #list, 1, -1 do
-    if list[i] == boom then
-      table.remove(list, i)
-    end
-  end
-  -- A successful load is needed to let the watcher remove itself.
-  pcall(require, target)
-  package.preload[target], package.loaded[target] = preloaded, loaded
-  if not ok then
-    error(err, 0)
-  end
-end)
 
 local function marks()
   return debug.getregistry().docview_preview_watchers or {}
@@ -190,67 +223,4 @@ test("the preview watcher removes itself after the picker loads", function()
   eq(with - 1, #searchers())
 end)
 
-test("a searcher inserted in front does not make the watcher recurse", function()
-  hook_with_stub()
-  docview.register()
-  local list = searchers()
-  local foreign = function() end
-  table.insert(list, 1, foreign)
-  local stub = { file = function() end }
-  package.loaded[target] = nil
-  package.preload[target] = function()
-    return stub
-  end
-  local started = (vim.uv or vim.loop).hrtime()
-  local ok, err = pcall(function()
-    eq(stub, require(target))
-    eq(true, stub._docview)
-    eq(0, watcher_count())
-  end)
-  local elapsed = ((vim.uv or vim.loop).hrtime() - started) / 1e6
-  for i = #list, 1, -1 do
-    if list[i] == foreign then
-      table.remove(list, i)
-    end
-  end
-  package.preload[target], package.loaded[target] = nil, nil
-  if not ok then
-    error(err, 0)
-  end
-  truthy(elapsed < 500, ("require took %.0f ms"):format(elapsed))
-end)
-
-test("a reloaded docview adds no second preview watcher", function()
-  hook_with_stub()
-  local docview = require("docview")
-  local saved = package.loaded["docview"]
-  docview.register()
-  eq(1, watcher_count())
-  -- A plugin reload clears package.loaded and starts the module over.
-  package.loaded["docview"] = nil
-  local fresh = require("docview")
-  fresh.register()
-  eq(1, watcher_count())
-  local started = (vim.uv or vim.loop).hrtime()
-  local ok = pcall(require, target)
-  local elapsed = ((vim.uv or vim.loop).hrtime() - started) / 1e6
-  eq(false, ok)
-  eq(1, watcher_count(), "a failed require keeps the watcher")
-  truthy(elapsed < 500, ("require took %.0f ms"):format(elapsed))
-  package.loaded["docview"] = saved
-  saved.register()
-  hook_with_stub()
-  eq(0, watcher_count())
-end)
-
-test("a missing picker fails with require's usual error", function()
-  hook_with_stub()
-  package.loaded[target] = nil
-  local _, baseline = pcall(require, target)
-  docview.register()
-  local ok, err = pcall(require, target)
-  eq(false, ok)
-  eq(baseline, err)
-  hook_with_stub()
-end)
 

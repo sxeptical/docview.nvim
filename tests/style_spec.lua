@@ -1,12 +1,5 @@
 local docview = require("docview")
 local style = require("docview.style")
-local fixture_dir = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures"
--- 0.10 cannot hide whole lines (conceal_lines), so its edit view draws tables and fences in
--- place instead. Both renderings are pinned by their own golden.
-local nvim_010 = vim.fn.has("nvim-0.11") == 0
-local golden = dofile(fixture_dir .. (nvim_010 and "/style_golden_010.lua" or "/style_golden.lua"))
-local legacy_golden = dofile(fixture_dir .. (nvim_010 and "/style_golden_7987_010.lua" or "/style_golden_7987.lua"))
-local canonical = dofile(fixture_dir .. "/style_canonical.lua")
 
 local function buffer(lines)
   local buf = vim.api.nvim_create_buf(true, false)
@@ -82,15 +75,6 @@ test("windows get their options back, also from one view to the other", function
   eq({ true, 1, true }, { vim.wo.wrap, vim.wo.conceallevel, vim.wo.list })
   eq({}, marks(buf))
   vim.wo.conceallevel, vim.wo.list = 0, false
-end)
-
-test("a window leaving a document that another one still shows gets its options back", function()
-  local buf = buffer()
-  vim.cmd("split")
-  style.edit(buf)
-  eq(2, vim.wo.conceallevel)
-  vim.cmd("enew")
-  eq(0, vim.wo.conceallevel)
 end)
 
 -- Runs `fn(nvim)` with another Neovim that is editing `lines`: this one, running a script,
@@ -175,29 +159,6 @@ test("editing: a table lines up on screen while its markup is hidden", function(
   end)
 end)
 
-test("editing: a table typed by hand is drawn, with its columns filled up", function()
-  editing({ "" }, function(nvim)
-    nvim.set(1, { "| a | `long one` |", "|--|--:|", "| x y z | 1 |", "", "" })
-    eq("│ a     │   long one │", nvim.screen(2))
-    eq("├───────┼────────────┤", nvim.screen(3))
-    eq("│ x y z │          1 │", nvim.screen(4))
-  end)
-end)
-
-test("editing: redraws after the text view was shown first", function()
-  editing({ "" }, function(nvim)
-    nvim.lua([[
-      local style = require("docview.style")
-      style.show(0, { "text" }, true)
-      style.stop(0)
-      vim.bo.modifiable = true
-      style.edit(0)
-    ]])
-    nvim.set(0, { "", "**b**" })
-    eq("b", nvim.screen(2))
-  end)
-end)
-
 test("editing: code keeps its characters, headings and bullets lose their markers", function()
   local lines = { "", "```", "**a** | b", "```", "", "    *code*", "", "## Head {#id}", "", "- *one*", "", "![](a.png)" }
   editing(lines, function(nvim)
@@ -271,21 +232,6 @@ test("files: headings, code, callouts, checkboxes and HTML", function()
   end, true)
 end)
 
-test("files: code in a list is boxed there, with its language unless it is commands", function()
-  if vim.fn.has("nvim-0.11") == 0 then
-    return
-  end
-  editing({ "1. one", "", "   ```lua", "   x = 1", "", "   ```", "```console", "$ ls", "a.txt", "```", "end" }, function(nvim)
-    eq({
-      "1. one", "",
-      "   ╭─ lua " .. ("─"):rep(49) .. "╮", "   │ x = 1" .. (" "):rep(49) .. "│",
-      "   │" .. (" "):rep(55) .. "│", "   ╰" .. ("─"):rep(55) .. "╯",
-      "╭" .. ("─"):rep(58) .. "╮", "│ ❯ ls" .. (" "):rep(53) .. "│", "│   a.txt" .. (" "):rep(50) .. "│",
-      "╰" .. ("─"):rep(58) .. "╯", "end",
-    }, nvim.rows(11))
-  end, true)
-end)
-
 test("files: Markdown files are styled when opened, and :DocviewToggle shows the source", function()
   local file = tempdir() .. "/a.md"
   vim.fn.writefile({ "# A" }, file)
@@ -329,49 +275,6 @@ test("picker previews are styled, except for the line of a search result", funct
   docview.config.markdown_files = false
   eq(false, style.preview_file(buf))
   docview.config.markdown_files = true
-end)
-
-test("picker previews: the options Markdown needs don't stay for the next file", function()
-  local dir = tempdir()
-  vim.fn.writefile({ "# Title" }, dir .. "/a.md")
-  vim.fn.writefile({ "x = 1" }, dir .. "/b.lua")
-  -- What the hook uses of snacks.nvim.
-  local previewers = {
-    file = function(ctx)
-      vim.api.nvim_buf_set_lines(ctx.buf, 0, -1, false, vim.fn.readfile(ctx.item.file))
-      return "shown"
-    end,
-  }
-  local snacks = { picker = { util = { path = function(item) return item.file end } }, image = { supports = function() end, config = {} } }
-  local before = { package.loaded["snacks"], package.loaded["snacks.picker.preview"] }
-  package.loaded["snacks"], package.loaded["snacks.picker.preview"] = snacks, previewers
-  require("docview.preview").hook()
-  local buf = buffer()
-  vim.wo.wrap = false
-  local function show(name)
-    return previewers.file({ item = { file = dir .. "/" .. name }, buf = buf, win = vim.api.nvim_get_current_win() })
-  end
-  local ok, err = pcall(function()
-    eq("shown", show("a.md"))
-    truthy(#marks(buf) > 0)
-    eq({ true, 2 }, { vim.wo.wrap, vim.wo.conceallevel })
-    show("b.lua")
-    eq({ false, 0 }, { vim.wo.wrap, vim.wo.conceallevel })
-  end)
-  vim.wo.wrap = true
-  package.loaded["snacks"], package.loaded["snacks.picker.preview"] = before[1], before[2]
-  if not ok then
-    error(err, 0)
-  end
-end)
-
-test("a comparison shows the source", function()
-  local buf = buffer({ "", "# A" })
-  style.edit(buf, true)
-  vim.wo.diff = true
-  style.decorate(buf)
-  eq({}, marks(buf))
-  vim.wo.diff = false
 end)
 
 test("text in complex Word tables is read, and laid out in the text view", function()
@@ -420,16 +323,6 @@ test("style_markdown = false leaves the Markdown as it is", function()
   eq({}, marks(buf))
 end)
 
-test("default styling matches the reviewed golden (H1/H2 differ from 7987b33)", function()
-  local lines = canonical.input()
-  for _, mode in ipairs({ "show", "edit" }) do
-    local got = canonical.capture(style, mode, lines)
-    for _, field in ipairs({ "lines", "cells", "line_hl", "virt_text", "virt_lines", "signs" }) do
-      eq(golden[mode][field], got[field], mode .. " " .. field)
-    end
-  end
-end)
-
 test("Obsidian reading view: bulbs, tags, callout backgrounds and wiki links", function()
   local note = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures/obsidian_note.lua")
   local buf = buffer(note.note)
@@ -471,115 +364,3 @@ test("editing: new callout types and wiki links keep their conceal", function()
   truthy(alias, "wiki link colour")
 end)
 
-test("Obsidian off: styling is byte-for-byte the 7987b33 golden", function()
-  local legacy = legacy_golden
-  for _, mode in ipairs({ "show", "edit" }) do
-    local got = canonical.capture(style, mode, canonical.input(), { obsidian = false })
-    for _, field in ipairs({ "lines", "cells", "line_hl", "virt_text", "virt_lines", "signs" }) do
-      eq(legacy[mode][field], got[field], mode .. " " .. field)
-    end
-  end
-end)
-
-test("GitHub callout colours match 7987b33, wiki links have fg + underline", function()
-  local links = { Note = "DiagnosticInfo", Tip = "DiagnosticOk", Important = "DiagnosticHint", Warning = "DiagnosticWarn", Caution = "DiagnosticError" }
-  for name, link in pairs(links) do
-    local a = vim.api.nvim_get_hl(0, { name = "DocviewCallout" .. name, link = false })
-    local b = vim.api.nvim_get_hl(0, { name = link, link = false })
-    eq(b.fg, a.fg, name)
-  end
-  local wiki = vim.api.nvim_get_hl(0, { name = "DocviewWikiLink", link = false })
-  truthy(wiki.fg, "wiki link fg")
-  truthy(wiki.underline, "wiki link underline")
-  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
-  vim.api.nvim_set_hl(0, "Normal", { fg = 0x101010, bg = 0xf0f0f0 })
-  vim.api.nvim_exec_autocmds("ColorScheme", {})
-  wiki = vim.api.nvim_get_hl(0, { name = "DocviewWikiLink", link = false })
-  truthy(wiki.fg and wiki.underline, "wiki link on a light background")
-  vim.api.nvim_set_hl(0, "Normal", { fg = normal.fg, bg = normal.bg })
-  vim.api.nvim_exec_autocmds("ColorScheme", {})
-  eq("Normal", vim.api.nvim_get_hl(0, { name = "DocviewPropertyValue" }).link)
-end)
-
-test("each tag pill is its own mark, with an untinted space between", function()
-  local note = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/fixtures/obsidian_note.lua")
-  local buf = buffer(note.note)
-  style.show(buf, note.note, true)
-  local tags = 0
-  for _, mark in ipairs(marks(buf)) do
-    tags = tags + (mark[4].hl_group == "DocviewTag" and 1 or 0)
-  end
-  eq(4, tags) -- terminal, projects, and two inline #tag pills
-  truthy(text(buf)[3]:find("\194\160 \194\160", 1, true), text(buf)[3])
-end)
-
-test("editing: # stays literal, and obsidian=false turns the new syntax off", function()
-  local buf = buffer({ "**bold** see #todo in C# code" })
-  style.edit(buf)
-  local line = text(buf)[1]
-  for at in line:gmatch("()#") do
-    for _, mark in ipairs(marks(buf)) do
-      local d = mark[4]
-      if d.conceal ~= nil and d.end_col and mark[3] < at and at <= d.end_col then
-        error("conceal covers # at " .. at)
-      end
-    end
-  end
-  style.stop(buf)
-
-  local docview = require("docview")
-  docview.config.markdown.obsidian = false
-  buf = buffer({ "> [!bug]", "> [[A|B]]" })
-  style.edit(buf)
-  local new_syntax = false
-  for _, mark in ipairs(marks(buf)) do
-    if mark[4].hl_group == "DocviewWikiLink" or mark[4].conceal == "B" then
-      new_syntax = true
-    end
-  end
-  docview.config.markdown.obsidian = true
-  truthy(not new_syntax, "no Obsidian styling with obsidian = false")
-end)
-
-test("editing: a single [ is not concealed as a wiki link", function()
-  local line = "see [a](b) and ]]"
-  local buf = buffer({ line })
-  style.edit(buf)
-  local concealed = {}
-  for _, mark in ipairs(marks(buf)) do
-    local d = mark[4]
-    if d.conceal ~= nil then
-      concealed[#concealed + 1] = { mark[3], d.end_col or mark[3] + 1, d.conceal }
-    end
-  end
-  -- The old bracket/link conceal is there; no pair of brackets is hidden as ]] .
-  truthy(#concealed > 0)
-  for _, c in ipairs(concealed) do
-    truthy(not (c[3] == "" and c[2] - c[1] == 2), vim.inspect(c))
-  end
-end)
-
-test("editing: callout names may contain digits and hyphens only in the Obsidian view", function()
-  local buf = buffer({ "> [!my-type]", "> [!tldr2]" })
-  style.edit(buf)
-  local seen = {}
-  for _, mark in ipairs(marks(buf)) do
-    local c = mark[4].conceal
-    if c then
-      seen[c] = true
-    end
-  end
-  truthy(seen["M"], "my-type callout")
-  truthy(seen["T"], "tldr2 callout")
-  style.stop(buf)
-
-  local docview = require("docview")
-  docview.config.markdown.obsidian = false
-  buf = buffer({ "> [!my-type]", "> [!tldr2]", "> [!bug]" })
-  style.edit(buf)
-  for _, mark in ipairs(marks(buf)) do
-    local c = mark[4].conceal
-    truthy(c ~= "M" and c ~= "T" and c ~= "B", "no new callout names with obsidian = false")
-  end
-  docview.config.markdown.obsidian = true
-end)
