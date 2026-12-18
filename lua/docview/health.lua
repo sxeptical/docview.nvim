@@ -4,6 +4,49 @@ local function hint(tool)
   return require("docview.install").hint(tool)
 end
 
+local function darkline_version()
+  local ok, obj = pcall(vim.system, { "darkline", "--version" }, { text = true })
+  if not ok then
+    return nil
+  end
+  local r = obj:wait(math.min(require("docview").config.timeout, 5000))
+  if not r or r.code ~= 0 or (r.signal or 0) ~= 0 then
+    return nil
+  end
+  return (r.stdout or ""):match("darkline%s+(%S+)")
+end
+
+-- darkline is optional: absent, it is only an info line (never a warning) unless the user
+-- chose it with `pdf_backend = "darkline"`. With `pdf_backend = "ghostscript"` nothing is
+-- reported about it, so the health output is the same as without darkline installed.
+local function check_darkline()
+  local cfg = require("docview").config
+  local darkline = require("docview.darkline")
+  local backend = darkline.backend()
+  if backend == "ghostscript" then
+    return
+  end
+  if vim.fn.executable("darkline") ~= 1 then
+    if backend == "darkline" then
+      vim.health.warn("darkline not found, but pdf_backend = \"darkline\" (" .. hint("darkline") .. ")")
+    else
+      vim.health.info("darkline not found; optional: faster parallel page rendering and OCR text for scanned PDFs ("
+        .. hint("darkline") .. ")")
+    end
+    return
+  end
+  local version = darkline_version()
+  vim.health.ok("darkline" .. (version and (" " .. version) or "") .. " renders pages and PDF text (pdf_backend = \""
+    .. backend .. "\")")
+  if cfg.pdf_ocr == false then
+    vim.health.info("darkline OCR is off (pdf_ocr = false)")
+  elseif darkline.ocr_available() then
+    vim.health.ok("darkline OCR: " .. (vim.fn.has("mac") == 1 and "Apple Vision (macOS)" or ("PP-OCR models at " .. darkline.models_dir())))
+  else
+    vim.health.warn("darkline OCR needs PP-OCR models at " .. darkline.models_dir())
+  end
+end
+
 local function check_pages()
   vim.health.start("docview: page view")
   local ok, Snacks = pcall(require, "snacks")
@@ -27,6 +70,7 @@ local function check_pages()
   else
     vim.health.warn("LibreOffice not found; only PDFs get a page view (" .. hint("libreoffice") .. ")")
   end
+  check_darkline()
 end
 
 function M.check()
@@ -60,7 +104,11 @@ function M.check()
     local available, missing = {}, {}
     for _, conv in ipairs(docview.converters[ext] or {}) do
       if not conv.mac_only or vim.fn.has("mac") == 1 then
-        table.insert(conv.available() and available or missing, conv.name)
+        local usable = conv.available()
+        -- Optional converters (darkline) are left out when absent, not listed as missing.
+        if usable or not conv.optional then
+          table.insert(usable and available or missing, conv.name)
+        end
       end
     end
     if #available > 0 then

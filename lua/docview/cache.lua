@@ -3,8 +3,9 @@
 -- loop tick so the editor never waits on it.
 --
 -- Cache layout (stdpath("cache")/docview):
---   <path hash>-<version hash>/  one version of one document: page-NNNN-DPI.png,
---                                document.pdf (Office files), source (the document's path)
+--   <path hash>-<version hash>/  one version of one document: page-NNNN-DPI.png (pages
+--                                darkline rendered end in -dl.png), document.pdf (Office
+--                                files), source (the document's path)
 --   edit/<path hash>/            working files of an editing session
 -- Earlier versions live in stdpath("data")/docview/backups/<path hash>/ (docview.history).
 local M = {}
@@ -215,13 +216,14 @@ function M.prune(on_done)
           local fst = f.stat
           local remove
           if not active and fst and now - fst.mtime.sec > DAY then
-            -- Renders write chunk-*.png first and rename them; one left by a killed render
-            -- (or a killed Neovim) is useless. No render takes a day, so none is running.
-            remove = match(f.name, "^chunk%-.*%.png$") ~= nil
+            -- Renders write chunk-*.png first and rename them, and darkline writes hidden
+            -- .chunk-*.tmp files beside them; one left by a killed render (or a killed
+            -- Neovim) is useless. No render takes a day, so none is running.
+            remove = match(f.name, "^chunk%-.*%.png$") ~= nil or match(f.name, "^%.chunk%-.*%.tmp$") ~= nil
           end
           if not active and fst and not remove and now - fst.mtime.sec > zoom_limit then
             -- Only old files can be zoomed-in renders; fresh ones skip the name parsing.
-            local dpi = match(f.name, "^page%-%d+%-(%d+)%.png$")
+            local dpi = match(f.name, "^page%-%d+%-(%d+)%-?%a*%.png$")
             remove = dpi and tonumber(dpi) ~= base
           end
           if remove then

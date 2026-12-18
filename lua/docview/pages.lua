@@ -1,10 +1,13 @@
 -- Page view: renders each page of a document to a PNG and shows it with snacks.nvim's
 -- image support (kitty graphics protocol), the way a PDF viewer would.
 --
--- Office files go through LibreOffice to become a PDF, Ghostscript turns PDF pages into
--- PNGs, and everything is cached by file path, size and mtime so reopening is instant.
--- Each page is laid over as many blank buffer lines as it is tall, so it scrolls line by line.
+-- Office files go through LibreOffice to become a PDF, then darkline (when installed and
+-- allowed) or Ghostscript turns PDF pages into PNGs, and everything is cached by file path,
+-- size and mtime so reopening is instant. Each page is laid over as many blank buffer lines
+-- as it is tall, so it scrolls line by line.
 local M = {}
+
+local darkline = require("docview.darkline")
 
 local floor = math.floor
 local ceil = math.ceil
@@ -36,8 +39,9 @@ end
 ---@field zoom number
 ---@field target_page? number page to show first, kept in view until the pages above it are drawn
 ---@field status? string
+---@field backend? "gs"|"darkline" the tool rendering pages of this document
 ---@field closed? boolean
----@field jobs table<vim.SystemObj, boolean> Ghostscript processes still rendering
+---@field jobs table<vim.SystemObj, boolean> page renders still running (darkline or Ghostscript)
 
 ---@type table<number, docview.PageState>
 M.state = {}
@@ -106,7 +110,7 @@ function M.available(path)
     -- E-books reflow to the screen and have no fixed pages; LibreOffice can't open them.
     return false, "EPUB books have no fixed pages"
   end
-  if vim.fn.executable("gs") == 0 then
+  if vim.fn.executable("gs") == 0 and not darkline.usable() then
     return false, "Ghostscript is not installed (" .. require("docview.install").hint("ghostscript") .. ")"
   end
   if ext ~= "pdf" and not soffice() then
@@ -143,8 +147,11 @@ local function exists(file)
 end
 
 -- Pages are rendered at `config.dpi`; zooming in re-renders the visible ones sharper.
+-- Pages of a document rendered by darkline have their own name, so they are never taken for
+-- Ghostscript's; a Ghostscript fallback inside such a document is saved under the same name.
 local function page_png(st, i, dpi)
-  return ("%s/page-%04d-%d.png"):format(st.dir, i, dpi or config().dpi)
+  local suffix = st.backend == "darkline" and "-dl" or ""
+  return ("%s/page-%04d-%d%s.png"):format(st.dir, i, dpi or config().dpi, suffix)
 end
 
 -- The resolution snacks.nvim believes a PNG has. It reads ImageMagick's density, which
@@ -304,9 +311,9 @@ local function ps_string(s)
   return "(" .. s:gsub("[\\()]", "\\%0"):gsub("\r", "\\r"):gsub("\n", "\\n") .. ")"
 end
 
--- The number of pages, from pdfinfo (poppler) when installed, else from Ghostscript. The
--- PDF may come from anywhere, so Ghostscript stays in its sandbox (-dSAFER) and is only
--- allowed to read that one file.
+-- The number of pages, from darkline when it is used, else pdfinfo (poppler) when installed,
+-- else from Ghostscript. The PDF may come from anywhere, so Ghostscript stays in its sandbox
+-- (-dSAFER) and is only allowed to read that one file. Calls `cb(count, backend)`.
 local function page_count(pdf, cb)
   local opts = { text = true, timeout = timeout() }
   local function ghostscript()
@@ -314,36 +321,71 @@ local function page_count(pdf, cb)
     vim.list_extend(cmd, { "-c", ps_string(pdf) .. " (r) file runpdfbegin pdfpagecount = quit" })
     local ok = pcall(vim.system, cmd, opts, function(r)
       vim.schedule(function()
-        cb(r.code == 0 and tonumber(vim.trim(r.stdout or "")) or nil)
+        cb(r.code == 0 and tonumber(vim.trim(r.stdout or "")) or nil, "gs")
       end)
     end)
     if not ok then
-      cb(nil)
+      cb(nil, "gs")
     end
   end
-  if vim.fn.executable("pdfinfo") == 0 then
-    return ghostscript()
+  local function poppler()
+    if vim.fn.executable("pdfinfo") == 0 then
+      return ghostscript()
+    end
+    local ok = pcall(vim.system, { "pdfinfo", pdf }, opts, function(r)
+      local count = r.code == 0 and tonumber(("\n" .. (r.stdout or "")):match("\nPages:%s*(%d+)") or "")
+      vim.schedule(function()
+        if count then
+          cb(count, "gs")
+        else
+          ghostscript()
+        end
+      end)
+    end)
+    if not ok then
+      ghostscript()
+    end
   end
-  local ok = pcall(vim.system, { "pdfinfo", pdf }, opts, function(r)
-    local count = r.code == 0 and tonumber(("\n" .. (r.stdout or "")):match("\nPages:%s*(%d+)") or "")
+  if not darkline.usable() then
+    return poppler()
+  end
+  local ok = pcall(vim.system, { "darkline", "info", pdf, "--json", "--no-analysis", "--no-structure", "-q" }, opts, function(r)
+    local count
+    if r.code == 0 and (r.signal or 0) == 0 then
+      local parsed, info = pcall(vim.json.decode, r.stdout or "")
+      if
+        parsed
+        and type(info) == "table"
+        and info.schema == "reader.info/1"
+        and type(info.page_count) == "number"
+        and info.page_count >= 1
+        and info.page_count % 1 == 0
+      then
+        count = info.page_count
+      end
+    end
     vim.schedule(function()
       if count then
-        cb(count)
+        cb(count, "darkline")
       else
-        ghostscript()
+        -- darkline cannot even count its pages, so Ghostscript renders this document.
+        poppler()
       end
     end)
   end)
   if not ok then
-    ghostscript()
+    poppler()
   end
 end
 
 -- Distinguishes the temporary files of renders running at once, also across Neovim instances.
 local render_serial = 0
 
-local function render_range(st, first, last, cb, dpi)
-  dpi = dpi or config().dpi
+-- Ghostscript renders pages first..last into chunk files and renames them to `page_png`.
+-- With `fill`, only the pages marked true in it are renamed and the other chunks deleted
+-- (darkline rendered those pages). After a failure (or being stopped) the last page written
+-- may be incomplete and is dropped.
+local function render_gs(st, first, last, cb, dpi, fill)
   render_serial = render_serial + 1
   local tag = ("%d-%d-%d-%d"):format(dpi, first, vim.uv.os_getpid(), render_serial)
   local pattern = ("%s/chunk-%s-%%d.png"):format(st.dir, tag)
@@ -356,7 +398,6 @@ local function render_range(st, first, last, cb, dpi)
     if obj then
       st.jobs[obj] = nil
     end
-    -- After a failure (or being stopped) the last page written may be incomplete.
     local last_written
     if not ok then
       for i = last, first, -1 do
@@ -371,14 +412,83 @@ local function render_range(st, first, last, cb, dpi)
       if i == last_written then
         vim.fn.delete(chunk)
       elseif exists(chunk) then
-        vim.uv.fs_rename(chunk, page_png(st, i, dpi))
+        if fill and not fill[i] then
+          vim.fn.delete(chunk)
+        else
+          vim.uv.fs_rename(chunk, page_png(st, i, dpi))
+        end
       end
     end
-    cb(ok, err)
+    cb(ok, err, "Ghostscript")
   end)
   if obj then
     st.jobs[obj] = true
   end
+end
+
+-- darkline renders pages first..last into chunk files named by their absolute page number
+-- and renames the pages it wrote. When it fails or leaves pages out, Ghostscript renders the
+-- same range and fills in only the missing pages; what darkline wrote stays under `page_png`.
+local function render_darkline(st, first, last, cb, dpi)
+  render_serial = render_serial + 1
+  local tag = ("%d-%d-%d-%d"):format(dpi, first, vim.uv.os_getpid(), render_serial)
+  local pattern = ("%s/chunk-%s-%%d.png"):format(st.dir, tag)
+  local out = ("%s/chunk-%s-{page}.png"):format(st.dir, tag)
+  -- Few pages at once and one raster thread each: pages.jobs renders run together, and the
+  -- editor stays responsive while they do.
+  local cmd = { "darkline", "render", st.pdf, "--pages", ("%d-%d"):format(first, last), "--dpi", tostring(dpi) }
+  vim.list_extend(cmd, { "-o", out, "-q", "--threads", tostring(config().threads or 2), "--raster-threads", "1" })
+  st.jobs = st.jobs or {}
+  local obj
+  obj = run(cmd, function(ok, err)
+    if obj then
+      st.jobs[obj] = nil
+    end
+    -- A killed darkline leaves its hidden temporary files beside the outputs it was writing.
+    local ok_dir, scan = pcall(vim.fs.dir, st.dir)
+    if ok_dir then
+      for name in scan do
+        if name:match("^%.chunk%-" .. vim.pesc(tag) .. "%-.*%.tmp$") then
+          vim.fn.delete(st.dir .. "/" .. name)
+        end
+      end
+    end
+    local fill, missing = {}, false
+    for i = first, last do
+      local chunk = pattern:format(i)
+      if exists(chunk) then
+        vim.uv.fs_rename(chunk, page_png(st, i, dpi))
+      end
+      if not exists(page_png(st, i, dpi)) then
+        fill[i], missing = true, true
+      end
+    end
+    -- darkline writes each page atomically: the pages present are complete, whatever the
+    -- exit code. Ghostscript only fills in what is missing.
+    if not missing then
+      return cb(true, err, "darkline")
+    end
+    if st.closed then
+      return cb(false, err, "darkline")
+    end
+    render_gs(st, first, last, function(gs_ok, gs_err)
+      if not gs_ok and gs_err and err and err ~= "" then
+        gs_err = ("%s (darkline: %s)"):format(gs_err, err)
+      end
+      cb(gs_ok, gs_err, "Ghostscript")
+    end, dpi, fill)
+  end)
+  if obj then
+    st.jobs[obj] = true
+  end
+end
+
+local function render_range(st, first, last, cb, dpi)
+  dpi = dpi or config().dpi
+  if st.backend == "darkline" then
+    return render_darkline(st, first, last, cb, dpi)
+  end
+  render_gs(st, first, last, cb, dpi)
 end
 
 local function win_for(buf)
@@ -734,7 +844,7 @@ local function render_all(buf, st)
   end
   vim.list_extend(todo, above)
   -- The first pages missing (the ones in view) get a job each so they appear as soon as
-  -- possible; the rest are batched. Jobs run on several Ghostscript processes at once.
+  -- possible; the rest are batched. Jobs run on several render processes at once.
   local jobs, k = {}, 1
   while k <= #todo do
     local size = #jobs < 2 and 1 or chunk_size
@@ -753,14 +863,14 @@ local function render_all(buf, st)
     while not st.closed and running < max_jobs and next_job <= #jobs do
       local job = jobs[next_job]
       next_job, running = next_job + 1, running + 1
-      render_range(st, job[1], job[2], function(ok, err)
+      render_range(st, job[1], job[2], function(ok, err, tool)
         running = running - 1
         if st.closed then
           return
         end
         if not ok and not st.warned then
           st.warned = true
-          vim.notify("docview: Ghostscript failed: " .. err, vim.log.levels.WARN)
+          vim.notify("docview: " .. (tool or "Ghostscript") .. " failed: " .. err, vim.log.levels.WARN)
         end
         for i = job[1], job[2] do
           st.rendered[i] = exists(page_png(st, i, base_dpi))
@@ -810,14 +920,17 @@ function M.show(buf, path, on_fail, page)
       return on_fail(err)
     end
     st.pdf = pdf
-    page_count(pdf, function(count)
+    page_count(pdf, function(count, backend)
       if st.closed then
         return
       end
-      if not count or count < 1 then
+      if count == nil or count < 1 then
         M.stop(buf)
-        return on_fail("Ghostscript could not read the PDF")
+        return on_fail(
+          darkline.usable() and "could not read the PDF (darkline, Ghostscript)" or "Ghostscript could not read the PDF"
+        )
       end
+      st.backend = backend or "gs"
       st.count = count
       render_all(buf, st)
     end)
@@ -849,19 +962,27 @@ function M.show(buf, path, on_fail, page)
   })
 end
 
---- The text of page `n` of `pdf` as lines: from pdftotext when installed, else from
---- Ghostscript. Waits for it (a few seconds at most); nil when neither could read it.
+--- The text of page `n` of `pdf` as lines: from darkline when it is used, else pdftotext
+--- when installed, else from Ghostscript. Waits for it (a few seconds at most); nil when
+--- none could read it.
 function M.page_text(pdf, n)
   local cmds = {}
-  if vim.fn.executable("pdftotext") == 1 then
-    cmds[1] = { "pdftotext", "-enc", "UTF-8", "-f", tostring(n), "-l", tostring(n), pdf, "-" }
+  if darkline.usable() then
+    -- Only editable documents ask for a page's text here: their PDFs come from LibreOffice
+    -- and have text, so OCR is not worth blocking the editor on (the text view runs it in
+    -- the background). Plain reading order, like the pdftotext call below (no -layout).
+    -- A process killed by a signal may have printed only part.
+    cmds[1] = { cmd = { "darkline", "text", pdf, "-p", tostring(n), "-q", "--ocr", "off" }, whole = true }
   end
-  cmds[#cmds + 1] = { "gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite", "-dFirstPage=" .. n, "-dLastPage=" .. n, "-o", "-", pdf }
-  for _, cmd in ipairs(cmds) do
-    local ok, obj = pcall(vim.system, cmd, { text = true })
+  if vim.fn.executable("pdftotext") == 1 then
+    cmds[#cmds + 1] = { cmd = { "pdftotext", "-enc", "UTF-8", "-f", tostring(n), "-l", tostring(n), pdf, "-" } }
+  end
+  cmds[#cmds + 1] = { cmd = { "gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite", "-dFirstPage=" .. n, "-dLastPage=" .. n, "-o", "-", pdf } }
+  for _, entry in ipairs(cmds) do
+    local ok, obj = pcall(vim.system, entry.cmd, { text = true })
     if ok then
       local r = obj:wait(math.min(timeout(), 5000))
-      if r.code == 0 and vim.trim(r.stdout or "") ~= "" then
+      if r.code == 0 and not (entry.whole and (r.signal or 0) ~= 0) and vim.trim(r.stdout or "") ~= "" then
         return vim.split(r.stdout:gsub("\r\n?", "\n"), "\n", { plain = true })
       end
     end

@@ -17,6 +17,8 @@ M.config = {
   },
   style_markdown = true,
   markdown_files = true,
+  pdf_backend = "auto",
+  pdf_ocr = true,
   markdown = {
     -- Obsidian-style reading view: properties, callouts, wiki links, tags, stronger headings.
     obsidian = true,
@@ -30,6 +32,7 @@ M.config = {
     max_width = 100,
     chunk_size = 6,
     jobs = 3,
+    threads = 2,
   },
   picker = {
     enabled = true,

@@ -4,6 +4,7 @@
 local M = {}
 
 local docview = require("docview")
+local darkline = require("docview.darkline")
 
 local str_find, str_sub, str_byte = string.find, string.sub, string.byte
 
@@ -152,9 +153,32 @@ local libreoffice_text = {
   end,
 }
 
+-- darkline reads PDF text first when it is used, and recognises scanned pages when `pdf_ocr`
+-- is on. Its OCR results are kept in darkline's own cache folder, so reopening a scanned PDF
+-- is instant and docview needs no text cache of its own. Optional: not listed as missing.
+local darkline_pdf = {
+  name = "darkline",
+  ft = "text",
+  optional = true,
+  -- Blank output (a scanned PDF with OCR off) is a failure, so the next converter runs.
+  needs_text = true,
+  available = function()
+    return darkline.usable()
+  end,
+  argv = function(path)
+    local args = { "darkline", "text", path, "-q" }
+    if docview.config.pdf_layout then
+      args[#args + 1] = "--layout"
+    end
+    vim.list_extend(args, { "--ocr", darkline.ocr() })
+    return args
+  end,
+}
+
 -- Converters per extension, tried in order until one is available and succeeds.
 M.converters = {
   pdf = {
+    darkline_pdf,
     command("pdftotext", function(path)
       local args = { "-enc", "UTF-8", path, "-" }
       if docview.config.pdf_layout then
@@ -267,8 +291,9 @@ function M.convert(path, ext)
     if conv.available() then
       local ok, text, err = pcall(conv.run or function(p)
         local out, e = exec(conv.argv(p), conv.env)
-        -- LibreOffice's --cat succeeds with no output when another instance took the job.
-        if out and conv.exclusive and vim.trim(out) == "" then
+        -- LibreOffice's --cat succeeds with no output when another instance took the job, and
+        -- darkline exits 0 with blank output when it found no text to return.
+        if out and (conv.exclusive or conv.needs_text) and vim.trim(out) == "" then
           return nil, "no text returned"
         end
         return out, e
@@ -338,7 +363,8 @@ function M.convert_async(path, ext, cb)
           -- process killed by a signal otherwise exits with code 0, with only part of its output.
           local timed_out = r.code == 124
           local killed = not timed_out and (r.signal or 0) ~= 0
-          if r.code == 0 and not killed and (not conv.exclusive or vim.trim(r.stdout or "") ~= "") then
+          local needs = conv.exclusive or conv.needs_text
+          if r.code == 0 and not killed and (not needs or vim.trim(r.stdout or "") ~= "") then
             return cb(r.stdout, conv)
           end
           local msg
@@ -346,6 +372,8 @@ function M.convert_async(path, ext, cb)
             msg = ("timed out after %d s"):format(math.floor(docview.config.timeout / 1000))
           elseif killed then
             msg = ("killed by signal %d"):format(r.signal)
+          elseif r.code == 0 and needs then
+            msg = "no text returned"
           else
             msg = vim.trim(r.stderr or "")
           end
@@ -730,7 +758,13 @@ function M.info()
   if not state then
     return vim.notify("docview: not a docview buffer", vim.log.levels.WARN)
   end
-  local msg = ("docview: %s rendered by %s"):format(state.source, state.converter or "nothing (conversion failed)")
+  local converter = state.converter
+  -- The page view learns which tool renders its pages once the PDF has been read.
+  local st = state.view == "pages" and require("docview.pages").state[vim.api.nvim_get_current_buf()]
+  if converter and st and st.backend == "darkline" then
+    converter = converter:gsub("Ghostscript", "darkline")
+  end
+  local msg = ("docview: %s rendered by %s"):format(state.source, converter or "nothing (conversion failed)")
   vim.notify(state.note and (msg .. "\n" .. state.note) or msg)
 end
 

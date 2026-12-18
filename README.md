@@ -12,7 +12,10 @@ never modifies the file (`:w` is refused); press `i` to edit Word, ODT, RTF and 
 Each page is rendered to an image and drawn with [snacks.nvim](https://github.com/folke/snacks.nvim)'s
 image support, scrolling line by line like any buffer.
 
-- PDFs need [Ghostscript](https://ghostscript.com).
+- PDFs need [Ghostscript](https://ghostscript.com), or optionally
+  [darkline](https://github.com/anomalyco/darkline), which renders pages in parallel and
+  reads text from scanned PDFs with OCR. When installed it is used automatically (see
+  `pdf_backend` below); Ghostscript stays the fallback.
 - Word, PowerPoint, Excel, OpenDocument and RTF files are first converted to PDF by
   [LibreOffice](https://www.libreoffice.org), which runs invisibly in the background.
 - EPUB books have no fixed pages, so they always open as text.
@@ -155,7 +158,7 @@ everything else in the cache.
 
 | Format              | Converters, in order of preference                  |
 | ------------------- | --------------------------------------------------- |
-| `.pdf`              | `pdftotext` → `mutool` → macOS PDFKit (built in)    |
+| `.pdf`              | `darkline` → `pdftotext` → `mutool` → macOS PDFKit (built in) |
 | `.docx`             | `pandoc` → `textutil` (macOS) → built-in reader → LibreOffice |
 | `.doc`              | `textutil` → `antiword` → `catdoc` → LibreOffice    |
 | `.odt` `.rtf`       | `pandoc` → `textutil` → LibreOffice                 |
@@ -164,6 +167,13 @@ everything else in the cache.
 
 On macOS everything except `.epub` works with no installs; pandoc and poppler give
 Markdown output for Word documents and layout-preserving PDF text.
+
+With [darkline](https://github.com/anomalyco/darkline) installed (and `pdf_backend` not
+`"ghostscript"`), the text view takes PDF text from it first: scanned pages get OCR text
+(Apple Vision on macOS; PP-OCR models on Linux), and columns stay aligned when `pdf_layout`
+is on. OCR is for the text view only; the page view's edit mode reads page anchors without
+it. darkline keeps its OCR results in its own cache folder, so reopening a scanned PDF is
+instant; docview itself caches no text.
 
 `<Tab>` switches to the text (it also opens when pages can't be shown). Word, ODT, RTF and EPUB
 documents are laid out like the document: headings, lists, quotes and links without their
@@ -206,6 +216,16 @@ installed from libreoffice.org (the newest version wins), or as the macOS app. W
 antiword or catdoc are missing or can't read a file, LibreOffice also supplies the text of
 Word, ODT and RTF documents. With poppler installed, `pdfinfo` counts the pages of a PDF;
 otherwise Ghostscript does, in its `-dSAFER` sandbox.
+
+[darkline](https://github.com/anomalyco/darkline) is optional and only released on its dev
+channel; it renders pages faster and recognises text in scanned PDFs. Install it with:
+
+```sh
+curl -fsSL https://anoma.ly/release/darkline/cli/dev/install-sh | sh
+```
+
+OCR uses Apple Vision on macOS. On Linux it needs PP-OCR models, looked for in
+`$READER_OCR_MODELS` or `~/.cache/reader-ocr/models`.
 
 Tested on Debian 13 and Ubuntu 22.04. Older distributions work with some limits:
 
@@ -258,7 +278,8 @@ require("docview").setup({
     dpi = 180, -- render resolution; higher is sharper but slower
     max_width = 100, -- widest a page is drawn, in columns, at zoom 1
     chunk_size = 6, -- pages rendered per batch
-    jobs = 3, -- Ghostscript processes rendering at once
+    jobs = 3, -- render processes at once (Ghostscript or darkline)
+    threads = 2, -- darkline worker threads per render (0 = one per CPU core)
   },
   picker = {
     enabled = true, -- preview documents in snacks.nvim's picker
@@ -277,6 +298,8 @@ require("docview").setup({
     backup = "save", -- keep the replaced version on every save, or "session": once per editing session
   },
   pdf_layout = true, -- pdftotext -layout keeps columns and tables aligned (text view)
+  pdf_backend = "auto", -- "auto"/"darkline": darkline if installed; "ghostscript": never (unknown warns, acts as "auto")
+  pdf_ocr = true, -- darkline recognises text in scanned PDFs (text view)
   -- pandoc_args = { "--to=gfm", … }, -- pandoc's options for the text view
   style_markdown = true, -- lay out the text view like the document, hide markup while editing
   markdown_files = true, -- the same look in .md files

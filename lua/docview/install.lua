@@ -60,7 +60,12 @@ local programs = {
   poppler = "pdftotext",
   antiword = "antiword",
   zip = "unzip",
+  darkline = "darkline",
 }
+
+-- darkline is optional and only published on its dev channel, with one installer for every
+-- system (no package managers ship it).
+local darkline_install = "curl -fsSL https://anoma.ly/release/darkline/cli/dev/install-sh | sh"
 
 --- Whether `tool` is installed (so suggesting to install it would not help).
 function M.installed(tool)
@@ -148,6 +153,9 @@ end
 --- tool's official download page on a Mac without Homebrew, or a plain "install <tool>"
 --- when nothing else is known.
 function M.hint(tool)
+  if tool == "darkline" then
+    return darkline_install
+  end
   local m = detect()
   local pkg = m and packages[tool] and packages[tool][m.name]
   if pkg then
