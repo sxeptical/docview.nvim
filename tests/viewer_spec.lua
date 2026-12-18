@@ -225,8 +225,10 @@ test("the plugin defines its commands and DocviewPage passes a page", function()
       eq(spec.nargs, cmds[name].nargs, name)
       eq(spec.complete, cmds[name].complete, name)
       eq(spec.bang or false, cmds[name].bang, name)
-      -- Lua callbacks expose their description as the definition (:command, palettes).
-      eq(spec.desc, cmds[name].definition, name)
+      -- Lua callbacks expose their description as the definition (:command, palettes);
+      -- Neovim 0.13 reports it in `desc` and leaves the definition empty.
+      local desc = cmds[name].desc
+      eq(spec.desc, desc ~= nil and desc ~= "" and desc or cmds[name].definition, name)
     end
     pages_buffer()
     vim.cmd("DocviewPage 3")
