@@ -60,8 +60,16 @@ local function check_pages()
   else
     vim.health.ok("snacks.nvim image support in " .. Snacks.image.terminal.env().name)
   end
+  -- When darkline renders pages it comes first and Ghostscript is only its fallback;
+  -- otherwise the lines are the same as without darkline, which then comes last.
+  local darkline_used = require("docview.darkline").usable()
+  if darkline_used then
+    check_darkline()
+  end
   if vim.fn.executable("gs") == 1 then
-    vim.health.ok("Ghostscript renders pages")
+    vim.health.ok(darkline_used and "Ghostscript is the fallback for pages darkline can't render" or "Ghostscript renders pages")
+  elseif darkline_used then
+    vim.health.info("Ghostscript not found; pages darkline can't render have no fallback (" .. hint("ghostscript") .. ")")
   else
     vim.health.warn("Ghostscript not found (" .. hint("ghostscript") .. ")")
   end
@@ -70,7 +78,9 @@ local function check_pages()
   else
     vim.health.warn("LibreOffice not found; only PDFs get a page view (" .. hint("libreoffice") .. ")")
   end
-  check_darkline()
+  if not darkline_used then
+    check_darkline()
+  end
 end
 
 function M.check()

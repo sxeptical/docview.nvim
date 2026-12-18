@@ -1480,6 +1480,57 @@ test("checkhealth prints nothing about darkline in ghostscript mode", function()
   eq(without, with_darkline)
 end)
 
+local function health_index(lines, needle)
+  for i, l in ipairs(lines) do
+    if l.msg:find(needle, 1, true) then
+      return i
+    end
+  end
+end
+
+test("checkhealth lists darkline first and Ghostscript as its fallback when darkline renders", function()
+  local function run(gs)
+    return check_health({
+      mac = true,
+      backend = "auto",
+      ocr = true,
+      bins = { darkline = 1, gs = gs, pdfinfo = 0, pdftotext = 0, mutool = 0, pandoc = 0, zip = 0, unzip = 0 },
+      system = function(cmd)
+        if cmd[1] == "darkline" then
+          return { code = 0, signal = 0, stdout = "darkline 3.0.0\n", stderr = "" }
+        end
+      end,
+    })
+  end
+  local lines = run(1)
+  truthy(health_line(lines, "Ghostscript is the fallback for pages darkline can't render", "ok"))
+  eq(nil, health_line(lines, "Ghostscript renders pages", nil))
+  local dl, gs, lo = health_index(lines, "darkline 3.0.0"), health_index(lines, "Ghostscript"), health_index(lines, "LibreOffice")
+  truthy(dl and gs and lo and dl < gs and gs < lo, vim.inspect(lines))
+
+  lines = run(0)
+  local missing = truthy(health_line(lines, "Ghostscript not found; pages darkline can't render have no fallback", "info"))
+  truthy(missing.msg:find("(", 1, true), missing.msg)
+  eq(nil, health_line(lines, "Ghostscript", "warn"))
+end)
+
+test("checkhealth keeps the Ghostscript lines when darkline is absent", function()
+  local function run(gs)
+    return check_health({
+      mac = false,
+      backend = "auto",
+      bins = { darkline = 0, gs = gs, pdfinfo = 0, pdftotext = 0, mutool = 0, pandoc = 0, zip = 0, unzip = 0 },
+    })
+  end
+  local lines = run(1)
+  truthy(health_line(lines, "Ghostscript renders pages", "ok"))
+  local gs, lo, dl = health_index(lines, "Ghostscript"), health_index(lines, "LibreOffice"), health_index(lines, "darkline not found")
+  truthy(gs and lo and dl and gs < lo and lo < dl, vim.inspect(lines))
+  lines = run(0)
+  truthy(health_line(lines, "Ghostscript not found (", "warn"))
+  eq(nil, health_line(lines, "fallback", nil))
+end)
+
 test("darkline renders and reads PDFs for real", function()
   skip_unless("darkline", "gs")
   local dir = tempdir()
