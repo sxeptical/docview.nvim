@@ -1,4 +1,4 @@
--- The optional darkline backend (https://github.com/anomalyco/darkline, dev channel): it
+-- The optional darkline backend (https://github.com/anomalyco/darkline): it
 -- renders PDF pages in parallel and recognises text in scanned pages for the text view.
 -- Used when it is installed and `pdf_backend` isn't "ghostscript"; everything else falls
 -- back to Ghostscript and poppler, so nothing breaks without it.

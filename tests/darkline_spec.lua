@@ -18,7 +18,7 @@ end
 
 local page_count = upvalue(pages.show, "page_count")
 
-local DARKLINE_HINT = "curl -fsSL https://anoma.ly/release/darkline/cli/dev/install-sh | sh"
+local DARKLINE_HINT = "curl -fsSL https://anoma.ly/release/darkline/cli/stable/install-sh | sh"
 
 local function wait_for(pred)
   truthy(vim.wait(5000, pred), "timed out")

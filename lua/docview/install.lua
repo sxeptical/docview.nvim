@@ -63,9 +63,8 @@ local programs = {
   darkline = "darkline",
 }
 
--- darkline is optional and only published on its dev channel, with one installer for every
--- system (no package managers ship it).
-local darkline_install = "curl -fsSL https://anoma.ly/release/darkline/cli/dev/install-sh | sh"
+-- darkline is optional, with one installer for every system (no package managers ship it).
+local darkline_install = "curl -fsSL https://anoma.ly/release/darkline/cli/stable/install-sh | sh"
 
 --- Whether `tool` is installed (so suggesting to install it would not help).
 function M.installed(tool)

@@ -217,11 +217,11 @@ antiword or catdoc are missing or can't read a file, LibreOffice also supplies t
 Word, ODT and RTF documents. With poppler installed, `pdfinfo` counts the pages of a PDF;
 otherwise Ghostscript does, in its `-dSAFER` sandbox.
 
-[darkline](https://github.com/anomalyco/darkline) is optional and only released on its dev
-channel; it renders pages faster and recognises text in scanned PDFs. Install it with:
+[darkline](https://github.com/anomalyco/darkline) is optional; it renders pages faster and
+recognises text in scanned PDFs. Install it with:
 
 ```sh
-curl -fsSL https://anoma.ly/release/darkline/cli/dev/install-sh | sh
+curl -fsSL https://anoma.ly/release/darkline/cli/stable/install-sh | sh
 ```
 
 OCR uses Apple Vision on macOS. On Linux it needs PP-OCR models, looked for in
