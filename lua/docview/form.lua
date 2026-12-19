@@ -75,11 +75,18 @@ end
 
 local function is_writable(f)
   local t = f.type
-  return t == "text" or t == "combo" or t == "list" or t == "checkbox" or t == "radio"
+  return t == "text" or t == "multiline" or t == "combo" or t == "list" or t == "checkbox" or t == "radio"
 end
 
 local function is_multiline(f)
   return f.type == "multiline" or f.multiline == true
+end
+
+local function normalize_newlines(s)
+  if s:find("\r", 1, true) then
+    return (s:gsub("\r\n?", "\n"))
+  end
+  return s
 end
 
 local function clean_label(s)
@@ -213,7 +220,7 @@ local function initial_ui(f, value)
   end
   local t = f.type
   if t == "text" or t == "multiline" then
-    return type(value) == "string" and value or ""
+    return type(value) == "string" and normalize_newlines(value) or ""
   elseif t == "checkbox" then
     local checked = f.checked
     if type(checked) ~= "boolean" then
@@ -255,9 +262,7 @@ end
 local function convert(f, ui)
   local t = f.type
   local label = f.display_label
-  if is_multiline(f) then
-    return ui
-  elseif t == "text" then
+  if t == "text" or t == "multiline" then
     return ui
   elseif t == "checkbox" then
     local v = vim.trim(ui)
@@ -349,7 +354,7 @@ function M.prepare(doc, flags)
       -- PDF field flags: bit 19 (/Edit) on combos, bit 22 (/MultiSelect) on lists.
       if f.type == "combo" and raw.editable == nil then
         f.editable = math.floor(ff / 262144) % 2 == 1
-      elseif f.type == "list" and raw.multi == nil then
+      elseif f.type == "list" and f.multi == nil then
         f.multi = math.floor(ff / 2097152) % 2 == 1
       end
     end
@@ -379,9 +384,9 @@ function M.prepare(doc, flags)
         f.read_only = true
       end
     end
-    -- A newline in a supposedly single-line value is shown and edited as multiline
+    -- A newline in a supposedly single-line text value is shown and edited as multiline
     -- text (writing it as one line would split the entry).
-    if type(raw.value) == "string" and raw.value:find("\n", 1, true) then
+    if f.type == "text" and type(raw.value) == "string" and raw.value:find("[\r\n]") then
       f.multiline = true
     end
     f.initial_ui = initial_ui(f, raw.value)
@@ -476,13 +481,13 @@ function M.parse(lines, fields)
       i = i + 1
     end
     if i > n then
-      return nil, ("line %d: missing the entry for %s (use :e! to reload)"):format(i, f.display_label)
+      return nil, ("line %d: missing the entry for %s (undo with u, or :e! to discard and return to the viewer)"):format(i, f.display_label)
     end
     local line = lines[i]
     local prefix = f.display_label .. ":"
     if line ~= prefix and line:sub(1, #prefix + 1) ~= prefix .. " " then
       return nil,
-        ("line %d: expected %q; entry labels can't be added, removed or changed (use :e! to reload)%s"):format(
+        ("line %d: expected %q; entry labels can't be added, removed or changed (undo with u, or :e! to discard)%s"):format(
           i,
           prefix,
           indent_hint()
@@ -536,7 +541,7 @@ function M.parse(lines, fields)
     local line = lines[i]
     if not is_blank_line(line) and not is_page_header(line) then
       return nil,
-        ("line %d: unexpected line %q (entry labels can't be added or changed; use :e! to reload)%s"):format(
+        ("line %d: unexpected line %q (entry labels can't be added or changed; undo with u, or :e! to discard)%s"):format(
           i,
           line,
           indent_hint()
@@ -711,7 +716,10 @@ local function hint(f)
       text = text .. " (or any text)"
     end
   elseif f.type == "list" then
-    text = "choices: " .. options_text(f) .. " (comma-separated)"
+    text = "choices: " .. options_text(f)
+    if f.multi == true then
+      text = text .. " (comma-separated)"
+    end
   elseif f.type == "radio" then
     text = "choices: " .. options_text(f)
   end
@@ -768,7 +776,7 @@ local function entry_field(buf, fields, lnum)
     end
     lnum = api.nvim_win_get_cursor(win)[1]
   end
-  local _, places = parsed_buffer(buf, fields)
+  local _, places, lines = parsed_buffer(buf, fields)
   if not places then
     return nil
   end
@@ -783,11 +791,31 @@ local function entry_field(buf, fields, lnum)
     return nil
   end
   if best.p < lnum then
-    local lines = api.nvim_buf_get_lines(buf, best.p, lnum, false)
-    for _, line in ipairs(lines) do
-      if line == "" or is_page_header(line) then
-        return nil
+    if not is_multiline(best.f) then
+      return nil
+    end
+    local k, n, block_end = best.p + 1, #lines, best.p
+    while k <= n do
+      local line = lines[k]
+      if line:sub(1, 2) == "  " then
+        block_end = k
+        k = k + 1
+      elseif is_blank_line(line) then
+        local j = k
+        while j <= n and is_blank_line(lines[j]) do
+          j = j + 1
+        end
+        if j <= n and lines[j]:sub(1, 2) == "  " then
+          k = j
+        else
+          break
+        end
+      else
+        break
       end
+    end
+    if lnum > block_end then
+      return nil
     end
   end
   return best.f
@@ -814,6 +842,9 @@ local function current_value(buf, fields, f)
 end
 
 local function set_value(buf, s, f, ui)
+  if not vim.bo[buf].modifiable then
+    return
+  end
   local _, places = parsed_buffer(buf, s.fields)
   local row = places and places[f.name] and (places[f.name] - 1)
   if not row then
@@ -839,6 +870,9 @@ local function on_enter()
   if not is_writable(f) or f.read_only then
     return notify(cannot_edit(f), vim.log.levels.WARN)
   end
+  if s.saving or not vim.bo[buf].modifiable then
+    return notify("still saving; try again in a moment", vim.log.levels.WARN)
+  end
   local t = f.type
   if t == "checkbox" then
     set_value(buf, s, f, current_value(buf, s.fields, f) == "[x]" and "[ ]" or "[x]")
@@ -853,7 +887,7 @@ local function on_enter()
         return c.display
       end,
     }, function(choice)
-      if not choice or not api.nvim_buf_is_valid(buf) or M.sessions[buf] ~= s then
+      if not choice or not api.nvim_buf_is_valid(buf) or M.sessions[buf] ~= s or s.saving or not vim.bo[buf].modifiable then
         return
       end
       if not header_row(buf, s.fields, f) then
@@ -896,7 +930,7 @@ function M.omnifunc(findstart, base)
   local buf = api.nvim_get_current_buf()
   local s = M.sessions[buf]
   local f = s and entry_field(buf, s.fields)
-  local choice = f and (f.type == "combo" or f.type == "list" or f.type == "radio")
+  local choice = f and not f.read_only and (f.type == "combo" or f.type == "list" or f.type == "radio")
   if findstart == 1 then
     if not choice then
       return -3
@@ -945,9 +979,14 @@ function M.omnifunc(findstart, base)
   if not choice then
     return matches
   end
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local line = api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+  -- "Label:" has no trailing space yet; prepend one to the inserted word so the line
+  -- stays "Label: value" and parses on save.
+  local need_space = line == (f.display_label .. ":")
   for _, c in ipairs(f.choice_list or {}) do
     if vim.startswith(c.display, base) or vim.startswith(c.export, base) then
-      matches[#matches + 1] = c.display
+      matches[#matches + 1] = need_space and { word = " " .. c.display, abbr = c.display } or c.display
     end
   end
   return matches
@@ -1055,21 +1094,25 @@ local function viewer_page(buf)
 end
 
 --- Refreshes any viewer buffers showing `source` (after the PDF changed on disk).
-local function refresh_viewers(source, form_buf)
+--- Skips `skip_hidden` when it isn't in a window (the form's own hidden viewer is
+--- re-rendered from the warm cache on return instead of duplicating preview renders).
+local function refresh_viewers(source, form_buf, skip_hidden)
   for _, b in ipairs(api.nvim_list_bufs()) do
     if b ~= form_buf and api.nvim_buf_is_valid(b) then
       local st = vim.b[b].docview
       if type(st) == "table" and st.source == source and (st.view == "pages" or st.view == "text") then
-        local view = st.view
         local win = fn.bufwinid(b)
-        local pos = win ~= -1 and api.nvim_win_call(win, fn.winsaveview) or nil
-        require("docview").render(b, source, view, function()
-          if pos and win ~= -1 and api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == b then
-            api.nvim_win_call(win, function()
-              pcall(fn.winrestview, pos)
-            end)
-          end
-        end)
+        if not (b == skip_hidden and win == -1) then
+          local view = st.view
+          local pos = win ~= -1 and api.nvim_win_call(win, fn.winsaveview) or nil
+          require("docview").render(b, source, view, function()
+            if pos and win ~= -1 and api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == b then
+              api.nvim_win_call(win, function()
+                pcall(fn.winrestview, pos)
+              end)
+            end
+          end)
+        end
       end
     end
   end
@@ -1228,8 +1271,9 @@ function M.save(buf, target)
                 vim.bo[buf].modified = false
               end
               refresh_form_preview(buf, s)
-              refresh_viewers(s.source, buf)
-              s.viewer_dirty = false
+              local hidden = s.viewer and api.nvim_buf_is_valid(s.viewer) and fn.bufwinid(s.viewer) == -1
+              refresh_viewers(s.source, buf, hidden and s.viewer or nil)
+              s.viewer_dirty = hidden == true
               return notify(
                 ("saved %s, but could not reload its fields: %s; :e! returns to the viewer")
                   :format(fn.fnamemodify(s.source, ":~:."), tostring(rerr or "the form now has no fields")),
@@ -1254,8 +1298,9 @@ function M.save(buf, target)
               api.nvim_win_set_cursor(win, { target_lnum, math.min(old_col or 0, #line) })
             end
             refresh_form_preview(buf, s)
-            refresh_viewers(s.source, buf)
-            s.viewer_dirty = false
+            local hidden = s.viewer and api.nvim_buf_is_valid(s.viewer) and fn.bufwinid(s.viewer) == -1
+            refresh_viewers(s.source, buf, hidden and s.viewer or nil)
+            s.viewer_dirty = hidden == true
             notify("saved " .. fn.fnamemodify(s.source, ":~:."))
           end)
           if not ok_reload then
@@ -1475,7 +1520,7 @@ function M.open(opts)
     viewer_view = viewstate,
     viewer_view_name = state.view,
     prev_bufhidden = prev_bufhidden,
-    viewer_dirty = true,
+    viewer_dirty = state.view == "pages",
   }
   local ok_start, start_err = pcall(function()
     require("docview.pages").stop(buf)

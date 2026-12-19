@@ -566,12 +566,12 @@ local function show_pages(buf, path)
   local pages = require("docview.pages")
   local is_pdf = vim.fn.fnamemodify(path, ":e"):lower() == "pdf"
   vim.bo[buf].filetype = "docview"
-  docview.set_keymaps(buf)
   vim.b[buf].docview = {
     source = path,
     view = "pages",
     converter = is_pdf and "Ghostscript (page images)" or "LibreOffice + Ghostscript (page images)",
   }
+  docview.set_keymaps(buf)
   pages.show(buf, path, function(err)
     if vim.api.nvim_buf_is_valid(buf) then
       vim.notify("docview: " .. err .. "; showing text instead", vim.log.levels.WARN)
@@ -604,6 +604,9 @@ function M.render(buf, path, view, on_done)
   -- 'readonly' is not used because every redraw would warn about changing a readonly file.)
   if package.loaded["docview.edit"] then
     require("docview.edit").stop(buf)
+  end
+  if package.loaded["docview.form"] then
+    require("docview.form").stop(buf)
   end
   if package.loaded["docview.style"] then
     require("docview.style").stop(buf)

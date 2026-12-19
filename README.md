@@ -108,7 +108,8 @@ Remarks:
 - Read-only fields, buttons and signatures are shown but never written; editing one is
   reported as an error and nothing is saved.
 - Labels and page headers are part of the layout: entries can't be added, removed or
-  renamed (a clear error says so; `:e!` reloads the form).
+  renamed (a clear error says so; undo with `u`, or `:e!` to discard and return to the
+  viewer).
 - Multiline fields with a one-line value show it inline (`Label: value`); several lines
   are written as a block indented by two spaces under `Label:`. You can type the first
   line inline and add an indented block below it: the inline text becomes the first

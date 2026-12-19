@@ -36,7 +36,11 @@ end
 
 --- Where PP-OCR model files are expected when the platform has no built-in OCR engine.
 function M.models_dir()
-  return vim.env.READER_OCR_MODELS or (vim.env.HOME or "") .. "/.cache/reader-ocr/models"
+  local env = vim.env.READER_OCR_MODELS
+  if env and env ~= "" then
+    return env
+  end
+  return (vim.env.HOME or "") .. "/.cache/reader-ocr/models"
 end
 
 --- Whether OCR can run: Apple Vision is built into macOS; elsewhere PP-OCR needs its models.

@@ -541,8 +541,8 @@ test("a failed darkline render keeps its pages and Ghostscript fills in only the
       eq({ "1-1", "2-2", "3-4" }, ranges)
       eq(1, gs_calls)
       truthy(gs, "Ghostscript rendered the missing page")
-      truthy(vim.tbl_contains(gs, "-dFirstPage=3"), "the same range starts at 3")
-      truthy(vim.tbl_contains(gs, "-dLastPage=4"), "the same range ends at 4")
+      truthy(vim.tbl_contains(gs, "-dFirstPage=4"), "Ghostscript only renders from the first missing page")
+      truthy(vim.tbl_contains(gs, "-dLastPage=4"), "Ghostscript only renders through the last missing page")
       eq("darkline page 1", read(st.dir .. "/page-0001-180-dl.png"))
       eq("darkline page 2", read(st.dir .. "/page-0002-180-dl.png"))
       eq("darkline page 3", read(st.dir .. "/page-0003-180-dl.png"))
@@ -1554,4 +1554,13 @@ test("darkline renders and reads PDFs for real", function()
       eq({ "Second page text", "" }, pages.page_text(pdf, 2))
     end)
   end)
+end)
+
+test("empty READER_OCR_MODELS falls back to the default models directory", function()
+  local old = vim.env.READER_OCR_MODELS
+  vim.env.READER_OCR_MODELS = ""
+  local ok, dir = pcall(darkline.models_dir)
+  vim.env.READER_OCR_MODELS = old
+  assert(ok, dir)
+  eq((vim.env.HOME or "") .. "/.cache/reader-ocr/models", dir)
 end)

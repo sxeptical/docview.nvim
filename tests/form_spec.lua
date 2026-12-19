@@ -2041,16 +2041,29 @@ test("omnifunc works on an empty choice entry without a trailing space", functio
     local fbuf = vim.api.nvim_get_current_buf()
     local s = form.sessions[fbuf]
     vim.api.nvim_buf_set_lines(fbuf, s.places.school - 1, s.places.school, false, { "School:" })
+    local want = {
+      { word = " Select", abbr = "Select" },
+      { word = " Alpha", abbr = "Alpha" },
+      { word = " Beta", abbr = "Beta" },
+    }
     -- Normal-mode cursor sits on the colon (clamped to the last byte).
     vim.api.nvim_win_set_cursor(0, { s.places.school, #"School:" - 1 })
     eq(#"School:", form.omnifunc(1, ""))
-    eq({ "Select", "Alpha", "Beta" }, form.omnifunc(0, ""))
-    -- Insert mode puts the cursor after the colon.
+    eq(want, form.omnifunc(0, ""))
+    -- Insert mode puts the cursor after the colon; inserting the word keeps the space
+    -- after the colon so the line still parses on save.
     vim.cmd("startinsert!")
     vim.api.nvim_win_set_cursor(0, { s.places.school, #"School:" })
-    eq(#"School:", form.omnifunc(1, ""))
-    eq({ "Select", "Alpha", "Beta" }, form.omnifunc(0, ""))
+    local start = form.omnifunc(1, "")
+    eq(#"School:", start)
+    local items = form.omnifunc(0, "")
+    eq(want, items)
     vim.cmd("stopinsert")
+    local completed = ("School:"):sub(1, start) .. items[2].word
+    eq("School: Alpha", completed)
+    local values, err = form.parse({ "── Page 1 ──", completed }, s.fields)
+    truthy(values, tostring(err))
+    eq("Alpha", values.school)
   end)
 end)
 
@@ -2323,4 +2336,290 @@ test("darkline fills a real PDF form end to end", function()
     eq(viewer, vim.api.nvim_get_current_buf())
     eq(false, vim.api.nvim_buf_is_valid(fbuf))
   end)
+end)
+
+test("type = multiline fields are writable, CR/CRLF normalize, and list multi inference isn't clobbered", function()
+  local doc = forms_doc({
+    field("notes", "multiline", {
+      value = "first\r\nsecond\rthird",
+      label = "Notes",
+      widgets = { widget(1, 10, 10, 100, 40) },
+    }),
+    field("single_cr", "text", {
+      value = "line1\rline2",
+      label = "Single CR",
+      widgets = { widget(1, 10, 60, 100, 20) },
+    }),
+    field("bad_combo", "combo", {
+      value = "stale\nvalue",
+      options = { "A", "B" },
+      label = "Bad Combo",
+      choices = { { export = "A", display = "A" }, { export = "B", display = "B" } },
+      widgets = { widget(1, 10, 90, 100, 20) },
+    }),
+    field("multi_list", "list", {
+      value = { "A", "B" },
+      options = { "A", "B", "C" },
+      label = "Multi List",
+      choices = {
+        { export = "A", display = "A" },
+        { export = "B", display = "B" },
+        { export = "C", display = "C" },
+      },
+      widgets = { widget(1, 10, 120, 100, 40) },
+    }),
+  })
+  -- Even if widget /Ff is 0 (inherited from parent dict), a table value keeps multi = true.
+  local fields = form.prepare(doc, { multi_list = 0 })
+  local by_name = {}
+  for _, f in ipairs(fields) do
+    by_name[f.name] = f
+  end
+  eq("first\nsecond\nthird", by_name.notes.initial_ui)
+  eq(true, by_name.single_cr.multiline)
+  eq("line1\nline2", by_name.single_cr.initial_ui)
+  eq(false, by_name.bad_combo.multiline)
+  eq(true, by_name.multi_list.multi)
+
+  local lines = form.render(fields)
+  for _, l in ipairs(lines) do
+    truthy(not l:find("\r", 1, true), "CR leaked into rendered line: " .. vim.inspect(l))
+  end
+
+  -- Editing a type = "multiline" field succeeds (it is writable, not read-only).
+  local values = {
+    notes = "updated",
+    single_cr = by_name.single_cr.initial_ui,
+    bad_combo = by_name.bad_combo.initial_ui,
+    multi_list = by_name.multi_list.initial_ui,
+  }
+  local changed, err = form.validate(fields, values)
+  eq(nil, err)
+  eq({ notes = "updated" }, changed)
+
+  -- Editing the combo with an invalid value is still rejected (didn't become free-form multiline).
+  values.bad_combo = "Invalid"
+  local _, verr = form.validate(fields, values)
+  truthy(verr and verr:find("choose one of", 1, true), tostring(verr))
+end)
+
+test("single-select list hint omits comma-separated and read-only choices skip omnifunc", function()
+  local dir = tempdir()
+  local pdf = dir .. "/form.pdf"
+  write(pdf, "%PDF original")
+  local state = {
+    doc = forms_doc({
+      field("single", "list", {
+        value = "A",
+        multi = false,
+        options = { "A", "B" },
+        label = "Single",
+        choices = { { export = "A", display = "A" }, { export = "B", display = "B" } },
+        widgets = { widget(1, 10, 10, 50, 20) },
+      }),
+      field("multi", "list", {
+        value = "",
+        multi = true,
+        options = { "A", "B" },
+        label = "Multi",
+        choices = { { export = "A", display = "A" }, { export = "B", display = "B" } },
+        widgets = { widget(1, 10, 40, 50, 20) },
+      }),
+      field("locked", "combo", {
+        value = "A",
+        read_only = true,
+        options = { "A", "B" },
+        label = "Locked",
+        choices = { { export = "A", display = "A" }, { export = "B", display = "B" } },
+        widgets = { widget(1, 10, 70, 50, 20) },
+      }),
+    }),
+    calls = {},
+  }
+  with_env({ bins = { darkline = true }, system = fake_darkline(state), config = { edit = { preview = false } } }, function()
+    fake_viewer(pdf, "text")
+    form.open()
+    local fbuf = vim.api.nvim_get_current_buf()
+    local s = form.sessions[fbuf]
+    local ns = vim.api.nvim_get_namespaces()["docview.form"]
+    local by_row = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(fbuf, ns, 0, -1, { details = true })) do
+      local vt = mark[4] and mark[4].virt_text
+      if vt then
+        by_row[mark[2] + 1] = table.concat(vim.tbl_map(function(c)
+          return c[1]
+        end, vt), "")
+      end
+    end
+    truthy(by_row[s.places.single]:find("choices: A, B", 1, true), by_row[s.places.single])
+    truthy(not by_row[s.places.single]:find("comma-separated", 1, true), by_row[s.places.single])
+    truthy(by_row[s.places.multi]:find("comma-separated", 1, true), by_row[s.places.multi])
+
+    -- Read-only choice fields don't offer completions.
+    vim.api.nvim_win_set_cursor(0, { s.places.locked, #"Locked: " })
+    eq(-3, form.omnifunc(1, ""))
+    eq({}, form.omnifunc(0, ""))
+  end)
+end)
+
+test("entry_field tracks multiline paragraphs across blank lines and ignores whitespace separators", function()
+  local dir = tempdir()
+  local pdf = dir .. "/form.pdf"
+  write(pdf, "%PDF original")
+  local state = {
+    doc = forms_doc({
+      field("agree", "checkbox", {
+        value = "Off",
+        checked = false,
+        label = "Agree",
+        widgets = { widget(1, 10, 10, 20, 20) },
+      }),
+      field("remarks", "text", {
+        value = "para one\n\npara two",
+        multiline = true,
+        label = "Remarks",
+        widgets = { widget(2, 10, 10, 100, 40) },
+      }),
+    }),
+    calls = {},
+  }
+  local edit_mod = require("docview.edit")
+  local old_open, old_refresh = edit_mod.open_preview, edit_mod.refresh_preview
+  local refreshed = {}
+  local pbuf = vim.api.nvim_create_buf(false, true)
+  edit_mod.open_preview = function()
+    return pbuf
+  end
+  edit_mod.refresh_preview = function(_, _, page)
+    refreshed[#refreshed + 1] = page
+  end
+  local ok, err = pcall(function()
+    with_env({ bins = { darkline = true }, system = fake_darkline(state), config = { edit = { preview = true } } }, function()
+      fake_viewer(pdf, "text")
+      form.open()
+      local fbuf = vim.api.nvim_get_current_buf()
+      local s = form.sessions[fbuf]
+      -- Cursor on "  para two" (after the internal blank line) still belongs to Remarks (page 2).
+      local lines = vim.api.nvim_buf_get_lines(fbuf, 0, -1, false)
+      local para_two_lnum
+      for idx, l in ipairs(lines) do
+        if l == "  para two" then
+          para_two_lnum = idx
+        end
+      end
+      truthy(para_two_lnum, vim.inspect(lines))
+      vim.api.nvim_win_set_cursor(0, { para_two_lnum, 0 })
+      form.sync_preview(fbuf)
+      eq({ 2 }, refreshed)
+
+      -- A whitespace-only separator line below a checkbox does not toggle the checkbox on <CR>.
+      vim.api.nvim_buf_set_lines(fbuf, s.places.agree, s.places.agree, false, { "   " })
+      vim.api.nvim_win_set_cursor(0, { s.places.agree + 1, 0 })
+      vim.api.nvim_feedkeys(vim.keycode("<CR>"), "xt", false)
+      eq("Agree: [ ]", vim.api.nvim_buf_get_lines(fbuf, s.places.agree - 1, s.places.agree, false)[1])
+    end)
+  end)
+  edit_mod.open_preview, edit_mod.refresh_preview = old_open, old_refresh
+  if vim.api.nvim_buf_is_valid(pbuf) then
+    pcall(vim.api.nvim_buf_delete, pbuf, { force = true })
+  end
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+test("<CR> and ui.select callbacks are ignored without E21 while a save is in flight", function()
+  local dir = tempdir()
+  local pdf = dir .. "/form.pdf"
+  write(pdf, "%PDF original")
+  local state = { doc = sample_doc(), calls = {} }
+  local pending_select
+  local old_select = vim.ui.select
+  vim.ui.select = function(items, _, cb)
+    pending_select = function()
+      cb(items[2])
+    end
+  end
+  local ok, err = pcall(function()
+    with_env({ bins = { darkline = true }, system = fake_darkline(state), config = { edit = { preview = false } } }, function()
+      fake_viewer(pdf, "text")
+      form.open()
+      local fbuf = vim.api.nvim_get_current_buf()
+      local s = form.sessions[fbuf]
+      -- Open a select picker on School before a save begins.
+      vim.api.nvim_win_set_cursor(0, { s.places.school, 0 })
+      vim.api.nvim_feedkeys(vim.keycode("<CR>"), "xt", false)
+      truthy(pending_select, "vim.ui.select was not called")
+
+      -- Simulate an in-flight save locking the buffer.
+      s.saving = true
+      vim.bo[fbuf].modifiable = false
+
+      -- Confirming the earlier select callback does not raise E21 or alter the buffer.
+      pending_select()
+      eq("School: Select", vim.api.nvim_buf_get_lines(fbuf, s.places.school - 1, s.places.school, false)[1])
+
+      -- Pressing <CR> on a checkbox warns instead of raising E21.
+      vim.api.nvim_win_set_cursor(0, { s.places.agree, 0 })
+      local seen = notifications(function()
+        vim.api.nvim_feedkeys(vim.keycode("<CR>"), "xt", false)
+      end)
+      truthy(seen[1] and seen[1].msg:find("still saving", 1, true), vim.inspect(seen))
+      eq("I agree: [ ]", vim.api.nvim_buf_get_lines(fbuf, s.places.agree - 1, s.places.agree, false)[1])
+      s.saving = false
+      vim.bo[fbuf].modifiable = true
+    end)
+  end)
+  vim.ui.select = old_select
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+test("saving skips re-rendering the hidden viewer and refreshes it lazily on :e", function()
+  local dir = tempdir()
+  local pdf = dir .. "/form.pdf"
+  write(pdf, "%PDF original")
+  local state = { doc = sample_doc(), calls = {} }
+  local old_render = docview.render
+  local rendered = {}
+  docview.render = function(buf, path, view, on_done)
+    rendered[#rendered + 1] = { buf = buf, path = path, view = view }
+    if on_done then
+      on_done()
+    end
+  end
+  local ok, err = pcall(function()
+    with_env({ bins = { darkline = true }, system = fake_darkline(state), config = { edit = { preview = false } } }, function()
+      -- Exiting without saving from text view does not re-render the untouched viewer.
+      local text_viewer = fake_viewer(pdf, "text")
+      form.open()
+      vim.cmd("edit")
+      eq(text_viewer, vim.api.nvim_get_current_buf())
+      eq(0, #rendered, "untouched text viewer was re-rendered on :e without saving")
+      vim.api.nvim_buf_delete(text_viewer, { force = true })
+
+      -- Saving while the viewer is hidden defers its re-render until :e.
+      local pages_viewer = fake_viewer(pdf, "pages")
+      form.open()
+      local fbuf = vim.api.nvim_get_current_buf()
+      local s = form.sessions[fbuf]
+      vim.api.nvim_buf_set_lines(fbuf, s.places.name - 1, s.places.name, false, { "Student Name: Grace" })
+      vim.cmd("write")
+      truthy(vim.wait(3000, function()
+        return not s.saving and not vim.bo[fbuf].modified
+      end))
+      eq(0, #rendered, "hidden viewer was eagerly re-rendered on :w")
+      eq(true, s.viewer_dirty)
+      vim.cmd("edit")
+      eq(pages_viewer, vim.api.nvim_get_current_buf())
+      eq(1, #rendered)
+      eq(pages_viewer, rendered[1].buf)
+      eq("pages", rendered[1].view)
+    end)
+  end)
+  docview.render = old_render
+  if not ok then
+    error(err, 0)
+  end
 end)

@@ -428,7 +428,7 @@ end
 
 -- darkline renders pages first..last into chunk files named by their absolute page number
 -- and renames the pages it wrote. When it fails or leaves pages out, Ghostscript renders the
--- same range and fills in only the missing pages; what darkline wrote stays under `page_png`.
+-- missing span and fills in only the missing pages; what darkline wrote stays under `page_png`.
 local function render_darkline(st, first, last, cb, dpi)
   render_serial = render_serial + 1
   local tag = ("%d-%d-%d-%d"):format(dpi, first, vim.uv.os_getpid(), render_serial)
@@ -453,27 +453,29 @@ local function render_darkline(st, first, last, cb, dpi)
         end
       end
     end
-    local fill, missing = {}, false
+    local fill, gs_first, gs_last = {}, nil, nil
     for i = first, last do
       local chunk = pattern:format(i)
       if exists(chunk) then
         vim.uv.fs_rename(chunk, page_png(st, i, dpi))
       end
       if not exists(page_png(st, i, dpi)) then
-        fill[i], missing = true, true
+        fill[i] = true
+        gs_first = gs_first or i
+        gs_last = i
       end
     end
     -- darkline writes each page atomically: the pages present are complete, whatever the
     -- exit code. Ghostscript only fills in what is missing.
-    if not missing then
+    if not gs_first then
       return cb(true, err, "darkline")
     end
     if st.closed then
       return cb(false, err, "darkline")
     end
-    render_gs(st, first, last, function(gs_ok, gs_err)
-      if not gs_ok and gs_err and err and err ~= "" then
-        gs_err = ("%s (darkline: %s)"):format(gs_err, err)
+    render_gs(st, gs_first, gs_last, function(gs_ok, gs_err)
+      if not gs_ok and err and err ~= "" then
+        gs_err = (gs_err and gs_err ~= "") and ("%s (darkline: %s)"):format(gs_err, err) or ("darkline: " .. err)
       end
       cb(gs_ok, gs_err, "Ghostscript")
     end, dpi, fill)
