@@ -157,12 +157,16 @@ below the label: >text
   editing one is reported as an error and nothing is saved.
 - Labels and page headers are part of the layout: entries can't be added,
   removed or renamed (a clear error says so; |:e!| reloads the form).
-- Multiline text lines are indented by two spaces; the error for an unindented
-  line says so. Blank (or whitespace-only) lines inside a value are kept as
-  empty lines: a blank line belongs to the field when the next non-blank line
-  is indented, otherwise it separates entries. Leading and trailing blank lines
-  of a value are trimmed (darkline trims a trailing newline too), so an
-  untouched field with blank lines is never reported as changed.
+- Multiline fields with a one-line value show it inline (`Label: value`); several
+  lines are written as a block indented by two spaces under `Label:`. You can type
+  the first line inline and add an indented block below it: the inline text
+  becomes the first line, followed by the block's lines. An unindented line after
+  a block is refused with a reminder to indent multi-line text by two spaces.
+- Blank (or whitespace-only) lines inside a multiline value are kept as empty
+  lines: a blank line belongs to the field when the next non-blank line is
+  indented, otherwise it separates entries. Leading and trailing blank lines of a
+  value are trimmed (darkline trims a trailing newline too), so an untouched
+  field with blank lines is never reported as changed.
 
 Only changed fields are sent, with darkline's `form fill --in-place` as an
 incremental update, so existing signatures stay intact. The PDF's own

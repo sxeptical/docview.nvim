@@ -438,7 +438,7 @@ test("multiline values keep internal blank lines and survive trailing-whitespace
   eq("", lines[places.more + 2])
   eq("", lines[places.more + 3])
   eq("  two", lines[places.more + 4])
-  eq("  Leading and trailing", lines[places.padded + 1])
+  eq("Leading and trailing", lines[places.padded]:match("^Padded: (.+)$"))
   eq("After: ok", lines[places.after])
   for _, line in ipairs(lines) do
     truthy(not line:match("^%s+$"), "rendered a whitespace-only line: " .. vim.inspect(line))
@@ -498,6 +498,137 @@ test("multiline values keep internal blank lines and survive trailing-whitespace
   eq(nil, bad)
   truthy(perr and perr:find("expected", 1, true), tostring(perr))
   truthy(perr and perr:find("indent multi-line text by two spaces", 1, true), tostring(perr))
+end)
+
+test("multiline fields accept inline values and inline plus indented blocks", function()
+  local function mentor_field(value)
+    local opts = {
+      label = "Mentor's Name",
+      multiline = true,
+      widgets = { widget(1, 10, 10, 100, 40) },
+    }
+    if value ~= nil then
+      opts.value = value
+    end
+    return field("mentor_name", "text", opts)
+  end
+  local after = field("after", "text", { label = "After", value = "ok", widgets = { widget(1, 10, 100, 100, 20) } })
+
+  -- Inline only on an empty field: accepted as a one-line value.
+  local fields = form.prepare(forms_doc({ mentor_field(), after }))
+  local lines = form.render(fields)
+  eq({ "── Page 1 ──", "Mentor's Name:", "After: ok" }, lines)
+  eq(true, fields[1].multiline)
+  local edited = clone(lines)
+  edited[2] = "Mentor's Name: John Tan"
+  local values, places = form.parse(edited, fields)
+  truthy(values, tostring(places))
+  eq("John Tan", values.mentor_name)
+  eq("ok", values.after)
+  local changed, err = form.validate(fields, values, places)
+  eq(nil, err)
+  eq({ mentor_name = "John Tan" }, changed)
+
+  -- A single-line value loaded from the PDF renders inline and isn't reported changed.
+  local loaded = form.prepare(forms_doc({ mentor_field("John Tan"), after }))
+  local llines, lplaces = form.render(loaded)
+  eq({ "── Page 1 ──", "Mentor's Name: John Tan", "After: ok" }, llines)
+  local lvalues = truthy(form.parse(llines, loaded))
+  eq("John Tan", lvalues.mentor_name)
+  local lc, le = form.validate(loaded, lvalues, lplaces)
+  eq(nil, le)
+  eq({}, lc)
+  loaded[1].initial_ui = lvalues.mentor_name
+  loaded[2].initial_ui = lvalues.after
+  eq(llines, form.render(loaded), "render→parse→render is not stable for an inline value")
+  -- Reformatting that same one-line value into a block doesn't make it look changed.
+  local reformatted = {
+    "── Page 1 ──",
+    "Mentor's Name:",
+    "  John Tan",
+    "After: ok",
+  }
+  local rvalues = truthy(form.parse(reformatted, loaded))
+  eq("John Tan", rvalues.mentor_name)
+  local rc, re = form.validate(loaded, rvalues)
+  eq(nil, re)
+  eq({}, rc, "an inline value reformatted as a block was reported changed")
+
+  -- Empty stays bare; multi-line values keep the indented block and are stable.
+  eq({ "── Page 1 ──", "Mentor's Name:", "After: ok" }, form.render(form.prepare(forms_doc({ mentor_field(), after }))))
+  local multi = form.prepare(forms_doc({ mentor_field("Line one\n\nLine three"), after }))
+  local mlines, mplaces = form.render(multi)
+  eq({
+    "── Page 1 ──",
+    "Mentor's Name:",
+    "  Line one",
+    "",
+    "  Line three",
+    "After: ok",
+  }, mlines)
+  local mvals = truthy(form.parse(mlines, multi))
+  eq("Line one\n\nLine three", mvals.mentor_name)
+  local mc, me = form.validate(multi, mvals, mplaces)
+  eq(nil, me)
+  eq({}, mc)
+  for i, f in ipairs(multi) do
+    multi[i].initial_ui = mvals[f.name]
+  end
+  eq(mlines, form.render(multi), "render→parse→render is not stable for a block value")
+
+  -- Inline text plus an indented block: the inline text is the first line.
+  local hand = {
+    "── Page 1 ──",
+    "Mentor's Name: First line",
+    "  second line",
+    "  third line",
+    "After: ok",
+  }
+  local hvals, herr = form.parse(hand, fields)
+  truthy(hvals, tostring(herr))
+  eq("First line\nsecond line\nthird line", hvals.mentor_name)
+  local hc, he = form.validate(fields, hvals)
+  eq(nil, he)
+  eq({ mentor_name = "First line\nsecond line\nthird line" }, hc)
+  -- After reload such a value renders canonically as a block and is stable.
+  local canon = form.prepare(forms_doc({ mentor_field(hvals.mentor_name), after }))
+  local clines = form.render(canon)
+  eq({
+    "── Page 1 ──",
+    "Mentor's Name:",
+    "  First line",
+    "  second line",
+    "  third line",
+    "After: ok",
+  }, clines)
+  local cvals = truthy(form.parse(clines, canon))
+  eq(hvals.mentor_name, cvals.mentor_name)
+  for i, f in ipairs(canon) do
+    canon[i].initial_ui = cvals[f.name]
+  end
+  eq(clines, form.render(canon), "render→parse→render is not stable after canonicalizing")
+
+  -- Inline text plus a blocked paragraph after a blank line; paragraph rules unchanged.
+  local para = {
+    "── Page 1 ──",
+    "Mentor's Name: First para",
+    "",
+    "  Second para",
+    "",
+    "  Second para line 2",
+    "",
+    "After: ok",
+  }
+  eq("First para\n\nSecond para\n\nSecond para line 2", truthy(form.parse(para, fields)).mentor_name)
+  local padded = {
+    "── Page 1 ──",
+    "Mentor's Name: First",
+    "",
+    "  second",
+    "",
+    "After: ok",
+  }
+  eq("First\n\nsecond", truthy(form.parse(padded, fields)).mentor_name)
 end)
 
 test("form validation maps display names to export values and reports what changed", function()
@@ -659,10 +790,6 @@ test("form parsing refuses structural damage instead of guessing", function()
   damaged(function(l)
     l[#l + 1] = "Another: nope"
   end, "unexpected line")
-  -- Inline text on a multiline header.
-  damaged(function(l)
-    l[places.remarks] = "Remarks: not indented"
-  end, "multiline")
   -- Unindented line inside a multiline block.
   damaged(function(l)
     l[places.remarks + 1] = "line1"
@@ -2054,6 +2181,10 @@ test("darkline fills a real PDF form end to end", function()
     "-p", "1", "--box", "60,90,200,20", "--label", "Admission No.", "--read-only", "--default", "A-1",
   })
   run({
+    "darkline", "form", "add", pdf, "--in-place", "-q", "--name", "mentor_name", "--type", "multiline",
+    "-p", "1", "--box", "300,90,200,40", "--label", "Mentor's Name",
+  })
+  run({
     "darkline", "form", "add", pdf, "--in-place", "-q", "--name", "school", "--type", "combo",
     "-p", "1", "--box", "60,120,200,20", "--label", "School", "--options", "Select,Alpha,Beta",
     "--default", "Select",
@@ -2091,6 +2222,7 @@ test("darkline fills a real PDF form end to end", function()
     for _, wanted in ipairs({
       "Student Name:",
       "Admission No.: A-1",
+      "Mentor's Name:",
       "School: Select",
       "Skills:",
       "I agree: [ ]",
@@ -2106,6 +2238,9 @@ test("darkline fills a real PDF form end to end", function()
       local line = initial[i]
       if line:match("^Student Name:") then
         out[#out + 1] = "Student Name: Grace Hopper"
+      elseif line:match("^Mentor's Name:") then
+        -- A one-line value typed inline on a multiline field.
+        out[#out + 1] = "Mentor's Name: John Tan"
       elseif line:match("^School:") then
         out[#out + 1] = "School: Beta"
       elseif line:match("^Mentor same as Supervisor%?:") then
@@ -2149,13 +2284,22 @@ test("darkline fills a real PDF form end to end", function()
         "real darkline fill did not finish: " .. vim.inspect(seen)
       )
     end)
-    truthy(seen[#seen].msg:find("saved", 1, true), vim.inspect(seen))
+    local saved_msg
+    for _, m in ipairs(seen) do
+      if m.level ~= vim.log.levels.ERROR and m.msg:find("saved", 1, true) then
+        saved_msg = m.msg
+      end
+    end
+    truthy(saved_msg, "real darkline fill did not save: " .. vim.inspect(seen))
     -- The cursor stayed on the School entry after the redraw.
     local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
     local at_cursor = vim.api.nvim_buf_get_lines(fbuf, cursor_line - 1, cursor_line, false)[1]
     truthy(at_cursor:match("^School: Beta$"), at_cursor)
-    truthy(#read(pdf) > #before, "the PDF was not updated")
+    local after_save = vim.api.nvim_buf_get_lines(fbuf, 0, -1, false)
+    local after_text = table.concat(after_save, "\n")
+    truthy(after_text:find("Mentor's Name: John Tan", 1, true), "inline multiline value not shown after reload:\n" .. after_text)
     truthy(#require("docview.history").versions(pdf) >= 1, "no backup was kept")
+    truthy(read(pdf) ~= before, "the PDF was not updated")
 
     local filled = vim.json.decode(run({ "darkline", "forms", pdf, "--json", "--filled", "-q" }))
     local by_name = {}
@@ -2164,6 +2308,7 @@ test("darkline fills a real PDF form end to end", function()
     end
     eq("Grace Hopper", by_name.student.value)
     eq("A-1", by_name.admission.value)
+    eq("John Tan", by_name.mentor_name.value)
     eq("Beta", by_name.school.value)
     eq("Dr. Rivera", by_name.mentor.value)
     eq({ "Lua", "PDF" }, by_name.skills.value)

@@ -436,10 +436,18 @@ function M.render(fields)
     local prefix = f.display_label .. ":"
     places[f.name] = #lines + 1
     if is_multiline(f) then
-      lines[#lines + 1] = prefix
-      for _, line in ipairs(value_lines(normalize_multiline(f.initial_ui))) do
-        -- Blank lines are truly empty so 'trim trailing whitespace on save' is a no-op.
-        lines[#lines + 1] = line == "" and "" or ("  " .. line)
+      local value = normalize_multiline(f.initial_ui)
+      if value == "" then
+        lines[#lines + 1] = prefix
+      elseif not value:find("\n", 1, true) then
+        -- One line fits inline; several lines use an indented block below the label.
+        lines[#lines + 1] = prefix .. " " .. value
+      else
+        lines[#lines + 1] = prefix
+        for _, line in ipairs(value_lines(value)) do
+          -- Blank lines are truly empty so 'trim trailing whitespace on save' is a no-op.
+          lines[#lines + 1] = line == "" and "" or ("  " .. line)
+        end
       end
     elseif f.initial_ui ~= "" then
       lines[#lines + 1] = prefix .. " " .. f.initial_ui
@@ -481,9 +489,6 @@ function M.parse(lines, fields)
         )
     end
     places[f.name] = i
-    if is_multiline(f) and line ~= prefix then
-      return nil, ("line %d: %s is multiline; put its text on indented lines below the label"):format(i, f.display_label)
-    end
     local rest = line == prefix and "" or line:sub(#prefix + 2)
     i = i + 1
     if is_multiline(f) then
@@ -512,7 +517,16 @@ function M.parse(lines, fields)
           break
         end
       end
-      values[f.name] = normalize_multiline(table.concat(block, "\n"))
+      -- Text on the label line is the first line; an indented block below adds the rest.
+      local combined
+      if rest ~= "" and #block > 0 then
+        combined = rest .. "\n" .. table.concat(block, "\n")
+      elseif rest ~= "" then
+        combined = rest
+      else
+        combined = table.concat(block, "\n")
+      end
+      values[f.name] = normalize_multiline(combined)
     else
       values[f.name] = rest
     end
