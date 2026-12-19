@@ -38,6 +38,7 @@ local function check_darkline()
   local version = darkline_version()
   vim.health.ok("darkline" .. (version and (" " .. version) or "") .. " renders pages and PDF text (pdf_backend = \""
     .. backend .. "\")")
+  vim.health.ok("PDF form filling is available (:DocviewForm)")
   if cfg.pdf_ocr == false then
     vim.health.info("darkline OCR is off (pdf_ocr = false)")
   elseif darkline.ocr_available() then

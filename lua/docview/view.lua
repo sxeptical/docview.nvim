@@ -457,6 +457,13 @@ function M.set_keymaps(buf, skip)
       vim.keymap.set("n", lhs, rhs, { buffer = buf, silent = true, desc = desc })
     end
   end
+  local state = vim.b[buf].docview
+  local source = state and state.source or vim.api.nvim_buf_get_name(buf)
+  if vim.fn.fnamemodify(source or "", ":e"):lower() == "pdf" then
+    map("form", function()
+      require("docview.form").open()
+    end, "Fill PDF form fields")
+  end
   map("edit", function()
     require("docview.edit").start(buf)
   end, "Edit document")
@@ -662,6 +669,8 @@ local function viewer_state(action)
     vim.notify(("docview: can't %s while editing; :w saves, :e returns to the viewer (:e! drops unsaved edits)"):format(action), vim.log.levels.WARN)
   elseif state.view == "preview" then
     vim.notify(("docview: can't %s the edit preview; it refreshes on every :w"):format(action), vim.log.levels.WARN)
+  elseif state.view == "form" then
+    vim.notify(("docview: can't %s while filling a form; :w saves, :e returns to the viewer (:e! drops unsaved changes)"):format(action), vim.log.levels.WARN)
   else
     return state
   end

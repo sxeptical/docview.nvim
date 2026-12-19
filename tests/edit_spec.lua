@@ -141,6 +141,75 @@ test("locate finds the viewer's text despite markup, wrapping and curly quotes",
   eq(7, edit.locate(md, { anchors = { "Alpha widget   42" }, ratio = 0 }))
 end)
 
+test("edit mode keeps its preview split, skips viewer keys there, and refreshes it on save", function()
+  skip_unless("pandoc")
+  local dir = tempdir()
+  local docx = dir .. "/doc.docx"
+  local r = vim.system({ "pandoc", "--from=markdown", "--output=" .. docx }, { stdin = "# Title\n\ntext\n" }):wait()
+  assert(r.code == 0, r.stderr)
+  local docview = require("docview")
+  local pages = require("docview.pages")
+  local old_available, old_show, old_stop = pages.available, pages.show, pages.stop
+  local old_preview = docview.config.edit.preview
+  local shown, stopped = {}, {}
+  pages.available = function()
+    return true
+  end
+  pages.show = function(pbuf, path, _, page)
+    shown[#shown + 1] = { buf = pbuf, path = path, page = page }
+  end
+  pages.stop = function(pbuf)
+    stopped[#stopped + 1] = pbuf
+  end
+  docview.config.edit.preview = true
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buf)
+  vim.b[buf].docview = { source = docx, view = "text" }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# Title", "", "text" })
+  local ok, err = pcall(function()
+    edit.start(buf)
+    local s = truthy(edit.sessions[buf], "not editing")
+    local pbuf = truthy(s.preview, "edit mode did not keep its preview buffer")
+    eq(true, vim.api.nvim_buf_is_valid(pbuf))
+    eq("docview-preview://" .. docx, vim.api.nvim_buf_get_name(pbuf))
+    truthy(#shown >= 1, "preview did not show pages")
+    eq(pbuf, shown[1].buf)
+    eq(docx, shown[1].path)
+    local keys = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(pbuf, "n")) do
+      keys[m.lhs] = true
+    end
+    truthy(not keys["i"], "edit key i should be skipped in the preview")
+    truthy(not keys["gf"], "form key gf should be skipped in the preview")
+    local before = #shown
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# Title", "", "text", "more" })
+    vim.bo[buf].modified = true
+    edit.save(buf, "")
+    truthy(#shown > before, "edit.save did not refresh the preview")
+    eq(pbuf, shown[#shown].buf)
+    eq(docx, shown[#shown].path)
+    local preview_buf = pbuf
+    edit.stop(buf)
+    eq(nil, edit.sessions[buf])
+    eq(false, vim.api.nvim_buf_is_valid(preview_buf))
+    local was_stopped = false
+    for _, b in ipairs(stopped) do
+      if b == preview_buf then
+        was_stopped = true
+      end
+    end
+    truthy(was_stopped, "edit.stop did not stop the preview")
+  end)
+  pages.available, pages.show, pages.stop = old_available, old_show, old_stop
+  docview.config.edit.preview = old_preview
+  if not ok then
+    if edit.sessions[buf] then
+      pcall(edit.stop, buf)
+    end
+    error(err, 0)
+  end
+end)
+
 test("locate prefers a unique anchor, then the occurrence nearest the position", function()
   local md = { "repeated heading text", "x", "unique line of text here", "x", "repeated heading text" }
   eq(3, edit.locate(md, { anchors = { "repeated heading text", "unique line of text here" }, ratio = 0 }))

@@ -50,8 +50,14 @@ M.config = {
     preview = true,
     backup = "save",
   },
+  form = {
+    -- Let the PDF's JavaScript calculate, validate and format values on save
+    -- (false passes --no-scripts to darkline).
+    scripts = true,
+  },
   keymaps = {
     edit = "i",
+    form = "gf",
     history = "gh",
     next_page = "]p",
     prev_page = "[p",
@@ -266,6 +272,10 @@ function M.register()
     pattern = file_pattern,
     desc = "docview: render documents",
     callback = function(ev)
+      local match = ev.match or ""
+      if vim.startswith(match, "docview-form://") or vim.startswith(match, "docview-preview://") then
+        return
+      end
       claim(patterns, wanted)
       M.render(ev.buf, ev.match)
     end,

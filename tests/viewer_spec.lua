@@ -214,6 +214,7 @@ test("the plugin defines its commands and DocviewPage passes a page", function()
       DocviewReload = { nargs = "0", desc = "Re-convert the current document" },
       DocviewInfo = { nargs = "0", desc = "Show which converter rendered the current document" },
       DocviewEdit = { nargs = "0", desc = "Edit the current document as Markdown (Word, ODT, RTF) or CSV (Excel)" },
+      DocviewForm = { nargs = "0", desc = "Fill PDF form fields (needs darkline)" },
       DocviewHistory = { nargs = "?", complete = "file", desc = "Earlier versions of a document: open, compare or restore them" },
       DocviewToggle = { nargs = "0", desc = "Switch between page images and text" },
       DocviewPage = { nargs = "?", desc = "Go to a page of the current document; without a number, it asks for one" },
