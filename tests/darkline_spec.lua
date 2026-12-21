@@ -1347,7 +1347,8 @@ test("checkhealth reports darkline's version, backend and OCR", function()
     mac = true,
     backend = "auto",
     ocr = true,
-    bins = { darkline = 1, gs = 1, pdfinfo = 0, pdftotext = 1, mutool = 0, pandoc = 0, zip = 0, unzip = 0 },
+    -- A Mac always has osascript (PDFKit); pin it so the result doesn't depend on the host.
+    bins = { darkline = 1, gs = 1, pdfinfo = 0, pdftotext = 1, mutool = 0, osascript = 1, pandoc = 0, zip = 0, unzip = 0 },
     system = function(cmd)
       if cmd[1] == "darkline" then
         return { code = 0, signal = 0, stdout = "darkline 0.0.0-dev-288\n", stderr = "" }
