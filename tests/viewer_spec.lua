@@ -214,6 +214,7 @@ test("the plugin defines its commands and DocviewPage passes a page", function()
       DocviewReload = { nargs = "0", desc = "Re-convert the current document" },
       DocviewInfo = { nargs = "0", desc = "Show which converter rendered the current document" },
       DocviewEdit = { nargs = "0", desc = "Edit the current document as Markdown (Word, ODT, RTF) or CSV (Excel)" },
+      DocviewForm = { nargs = "0", desc = "Fill PDF form fields (needs darkline)" },
       DocviewHistory = { nargs = "?", complete = "file", desc = "Earlier versions of a document: open, compare or restore them" },
       DocviewToggle = { nargs = "0", desc = "Switch between page images and text" },
       DocviewPage = { nargs = "?", desc = "Go to a page of the current document; without a number, it asks for one" },
@@ -225,14 +226,59 @@ test("the plugin defines its commands and DocviewPage passes a page", function()
       eq(spec.nargs, cmds[name].nargs, name)
       eq(spec.complete, cmds[name].complete, name)
       eq(spec.bang or false, cmds[name].bang, name)
-      -- Lua callbacks expose their description as the definition (:command, palettes).
-      eq(spec.desc, cmds[name].definition, name)
+      -- Lua callbacks expose their description as the definition (:command, palettes);
+      -- Neovim 0.13 reports it in `desc` and leaves the definition empty.
+      local desc = cmds[name].desc
+      eq(spec.desc, desc ~= nil and desc ~= "" and desc or cmds[name].definition, name)
     end
     pages_buffer()
     vim.cmd("DocviewPage 3")
     eq(5, vim.api.nvim_win_get_cursor(0)[1])
   end)
   vim.g.loaded_docview = old
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+test("show_pages maps form keymap on an unnamed PDF buffer and render stops form sessions", function()
+  local dir = tempdir()
+  local pdf = dir .. "/sample.pdf"
+  vim.fn.writefile({ "%PDF-1.4" }, pdf)
+  local pages = require("docview.pages")
+  local form = require("docview.form")
+  local old_available, old_show = pages.available, pages.show
+  pages.available = function()
+    return true
+  end
+  pages.show = function() end
+  local buf = vim.api.nvim_create_buf(false, true)
+  local ok, err = pcall(function()
+    docview.render(buf, pdf, "pages")
+    local keys = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      keys[m.lhs] = true
+    end
+    truthy(keys["gf"], "gf was not mapped in show_pages on an unnamed PDF buffer")
+
+    -- docview.render stops any active form session on the target buffer.
+    local stopped = false
+    local old_stop = form.stop
+    form.stop = function(b)
+      if b == buf then
+        stopped = true
+      end
+      return old_stop(b)
+    end
+    local rok, rerr = pcall(docview.render, buf, pdf, "pages")
+    form.stop = old_stop
+    assert(rok, rerr)
+    truthy(stopped, "docview.render did not call form.stop")
+  end)
+  pages.available, pages.show = old_available, old_show
+  if vim.api.nvim_buf_is_valid(buf) then
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  end
   if not ok then
     error(err, 0)
   end

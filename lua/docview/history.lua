@@ -280,6 +280,16 @@ function M.restore(path, version, opts)
       return notify(("%s has unsaved edits; save or discard them first"):format(name), vim.log.levels.WARN)
     end
   end
+  local form = package.loaded["docview.form"]
+  local form_bufs = {}
+  for buf, s in pairs(form and form.sessions or {}) do
+    if s.source == path and vim.api.nvim_buf_is_valid(buf) then
+      if vim.bo[buf].modified then
+        return notify(("%s has unsaved edits; save or discard them first"):format(name), vim.log.levels.WARN)
+      end
+      form_bufs[#form_bufs + 1] = buf
+    end
+  end
   if opts.confirm ~= false then
     local msg = ("Restore %s to the version from %s?\nThe current version is kept in its history."):format(
       name,
@@ -308,10 +318,22 @@ function M.restore(path, version, opts)
     vim.fn.delete(tmp)
     return notify("not restored: " .. tostring(cerr or rerr), vim.log.levels.ERROR)
   end
+  -- Close an unmodified form for this document properly; it is rendered as the viewer
+  -- in the loop below after the restore, never as a form buffer.
+  for _, fbuf in ipairs(form_bufs) do
+    if form and form.sessions[fbuf] and vim.api.nvim_buf_is_valid(fbuf) then
+      if vim.fn.bufwinid(fbuf) ~= -1 then
+        form.return_to_viewer(fbuf, { no_render = true })
+      else
+        form.stop(fbuf)
+        pcall(vim.api.nvim_buf_delete, fbuf, { force = true })
+      end
+    end
+  end
   -- Show the restored version wherever the document is open (editing ends there).
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     local state = vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].docview
-    if state and state.source == path and state.view ~= "preview" then
+    if state and state.source == path and state.view ~= "preview" and state.view ~= "form" then
       require("docview").render(buf, path)
     end
   end

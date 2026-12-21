@@ -24,6 +24,10 @@ cmd("DocviewEdit", function()
   require("docview.edit").start(0)
 end, { desc = "Edit the current document as Markdown (Word, ODT, RTF) or CSV (Excel)" })
 
+cmd("DocviewForm", function()
+  require("docview.form").open()
+end, { desc = "Fill PDF form fields (needs darkline)" })
+
 cmd("DocviewHistory", function(o)
   require("docview.history").pick(o.args)
 end, { nargs = "?", complete = "file", desc = "Earlier versions of a document: open, compare or restore them" })

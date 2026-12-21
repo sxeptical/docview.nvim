@@ -12,7 +12,10 @@ never modifies the file (`:w` is refused); press `i` to edit Word, ODT, RTF and 
 Each page is rendered to an image and drawn with [snacks.nvim](https://github.com/folke/snacks.nvim)'s
 image support, scrolling line by line like any buffer.
 
-- PDFs need [Ghostscript](https://ghostscript.com).
+- PDFs need [Ghostscript](https://ghostscript.com), or optionally
+  [darkline](https://github.com/anomalyco/darkline), which renders pages in parallel and
+  reads text from scanned PDFs with OCR. When installed it is used automatically (see
+  `pdf_backend` below); Ghostscript stays the fallback.
 - Word, PowerPoint, Excel, OpenDocument and RTF files are first converted to PDF by
   [LibreOffice](https://www.libreoffice.org), which runs invisibly in the background.
 - EPUB books have no fixed pages, so they always open as text.
@@ -68,6 +71,72 @@ or tracking numbers) and numbers with leading zeros are saved as text, so no dig
 Editing Word, ODT and RTF needs [pandoc](https://pandoc.org); editing spreadsheets needs `zip` and `unzip`.
 Word files can be edited without `zip` and `unzip`, but their images may then be
 duplicated on each save.
+
+## PDF forms
+
+Press `gf` (or `:DocviewForm`) in a PDF (page or text view) to fill its AcroForm fields.
+In a PDF's viewer buffers `gf` overrides Vim's built-in go-to-file; change or turn it off
+with `keymaps.form`. The form opens in place of the viewer, with the PDF's real pages in a
+split on the right, and `:w` writes the changed values back to the same PDF. `:e` returns
+to the viewer (`:e!` drops unsaved edits); `:q` and `:e` with unsaved changes are refused.
+
+Fields are ordered by page, then top to bottom and left to right. Each entry shows the
+field's label (its tooltip) or its name when it has no label, followed by its value;
+multiline fields hold their text on indented lines below the label:
+
+```text
+── Page 1 ──
+Student Name: Ada
+Admission No.: A-1
+School: Select
+Mentor same as Supervisor?: Select
+Skills:
+I agree: [ ]
+Mode:
+── Page 2 ──
+Remarks:
+  line one
+  line two
+```
+
+- Checkboxes use `[x]` and `[ ]`; `<CR>` toggles one.
+- Combos, lists and radio buttons take a choice's value or displayed text (the value
+  written is always the choice's export value). `<CR>` opens a choice picker, and
+  completion (`<C-x><C-o>` or `<C-x><C-u>`) offers the choices for the entry under the
+  cursor. An editable combo (from the PDF's field flags) also takes free text.
+  Multi-select lists are comma-separated; `<CR>` toggles one choice.
+- Read-only fields, buttons and signatures are shown but never written; editing one is
+  reported as an error and nothing is saved.
+- Labels and page headers are part of the layout: entries can't be added, removed or
+  renamed (a clear error says so; undo with `u`, or `:e!` to discard and return to the
+  viewer).
+- Multiline fields with a one-line value show it inline (`Label: value`); several lines
+  are written as a block indented by two spaces under `Label:`. You can type the first
+  line inline and add an indented block below it: the inline text becomes the first
+  line, followed by the block's lines. An unindented line after a block is refused with a
+  reminder to indent multi-line text by two spaces.
+- Blank (or whitespace-only) lines inside a multiline value are kept as empty lines: a
+  blank line belongs to the field when the next non-blank line is indented, otherwise it
+  separates entries. Leading and trailing blank lines of a value are trimmed (darkline
+  trims a trailing newline too), so an untouched field with blank lines is never reported
+  as changed.
+
+Only changed fields are sent, with `darkline form fill --in-place` as an incremental
+update, so existing signatures stay intact. The PDF's own scripts (calculations,
+formatting, validation) run on save; set `form.scripts = false` to pass `--no-scripts`.
+The version being replaced is kept in the document's history (`:DocviewHistory`, see
+`edit.backup`). After saving, field values are reloaded from the PDF and the buffer and
+preview are redrawn on the entry under the cursor.
+
+Form filling needs [darkline](https://github.com/anomalyco/darkline) (on macOS Ghostscript
+or PDFKit are not enough for this). AcroForm fields are supported; XFA forms are not.
+
+Limitations: password fields are shown as `(password, not shown)` and never filled; earlier
+versions kept in the document's history can't be filled (restore one from
+`:DocviewHistory` first). List values: single-select lists never split on commas, and a
+multi-select list first tries the whole text as one choice before splitting on commas, so
+a choice containing a comma works on its own but can't be combined with other choices in
+the same comma-separated value. The preview split follows `edit.preview`.
 
 ## Markdown files
 
@@ -155,7 +224,7 @@ everything else in the cache.
 
 | Format              | Converters, in order of preference                  |
 | ------------------- | --------------------------------------------------- |
-| `.pdf`              | `pdftotext` → `mutool` → macOS PDFKit (built in)    |
+| `.pdf`              | `darkline` → `pdftotext` → `mutool` → macOS PDFKit (built in) |
 | `.docx`             | `pandoc` → `textutil` (macOS) → built-in reader → LibreOffice |
 | `.doc`              | `textutil` → `antiword` → `catdoc` → LibreOffice    |
 | `.odt` `.rtf`       | `pandoc` → `textutil` → LibreOffice                 |
@@ -164,6 +233,13 @@ everything else in the cache.
 
 On macOS everything except `.epub` works with no installs; pandoc and poppler give
 Markdown output for Word documents and layout-preserving PDF text.
+
+With [darkline](https://github.com/anomalyco/darkline) installed (and `pdf_backend` not
+`"ghostscript"`), the text view takes PDF text from it first: scanned pages get OCR text
+(Apple Vision on macOS; PP-OCR models on Linux), and columns stay aligned when `pdf_layout`
+is on. OCR is for the text view only; the page view's edit mode reads page anchors without
+it. darkline keeps its OCR results in its own cache folder, so reopening a scanned PDF is
+instant; docview itself caches no text.
 
 `<Tab>` switches to the text (it also opens when pages can't be shown). Word, ODT, RTF and EPUB
 documents are laid out like the document: headings, lists, quotes and links without their
@@ -207,6 +283,17 @@ antiword or catdoc are missing or can't read a file, LibreOffice also supplies t
 Word, ODT and RTF documents. With poppler installed, `pdfinfo` counts the pages of a PDF;
 otherwise Ghostscript does, in its `-dSAFER` sandbox.
 
+[darkline](https://github.com/anomalyco/darkline) is optional; it renders pages faster,
+recognises text in scanned PDFs, and is needed to fill PDF form fields (`:DocviewForm`).
+Install it with:
+
+```sh
+curl -fsSL https://anoma.ly/release/darkline/cli/stable/install-sh | sh
+```
+
+OCR uses Apple Vision on macOS. On Linux it needs PP-OCR models, looked for in
+`$READER_OCR_MODELS` or `~/.cache/reader-ocr/models`.
+
 Tested on Debian 13 and Ubuntu 22.04. Older distributions work with some limits:
 
 - pandoc before 2.14.2 (Ubuntu 22.04 has 2.9) can't read RTF, so RTF text comes from
@@ -236,6 +323,7 @@ Everything in this README is also in `:help docview`.
 | Key / command          | Action                                             |
 | ---------------------- | -------------------------------------------------- |
 | `i`                    | Edit the document (`:DocviewEdit`)                 |
+| `gf`                   | Fill PDF form fields (`:DocviewForm`)              |
 | `gh`                   | Earlier versions (`:DocviewHistory`)               |
 | `<Tab>`                | Switch between pages and text (`:DocviewToggle`)   |
 | `]p` / `[p`            | Next / previous page (takes a count)               |
@@ -258,7 +346,8 @@ require("docview").setup({
     dpi = 180, -- render resolution; higher is sharper but slower
     max_width = 100, -- widest a page is drawn, in columns, at zoom 1
     chunk_size = 6, -- pages rendered per batch
-    jobs = 3, -- Ghostscript processes rendering at once
+    jobs = 3, -- render processes at once (Ghostscript or darkline)
+    threads = 2, -- darkline worker threads per render (0 = one per CPU core)
   },
   picker = {
     enabled = true, -- preview documents in snacks.nvim's picker
@@ -276,7 +365,12 @@ require("docview").setup({
     preview = true, -- real pages in a split while editing, refreshed on save
     backup = "save", -- keep the replaced version on every save, or "session": once per editing session
   },
+  form = {
+    scripts = true, -- run the PDF's JavaScript on save (false passes --no-scripts)
+  },
   pdf_layout = true, -- pdftotext -layout keeps columns and tables aligned (text view)
+  pdf_backend = "auto", -- "auto"/"darkline": darkline if installed; "ghostscript": never (unknown warns, acts as "auto")
+  pdf_ocr = true, -- darkline recognises text in scanned PDFs (text view)
   -- pandoc_args = { "--to=gfm", … }, -- pandoc's options for the text view
   style_markdown = true, -- lay out the text view like the document, hide markup while editing
   markdown_files = true, -- the same look in .md files
@@ -287,6 +381,7 @@ require("docview").setup({
   timeout = 60000, -- ms before a converter (also LibreOffice and Ghostscript for pages) is given up on
   keymaps = { -- false disables one
     edit = "i",
+    form = "gf",
     history = "gh",
     next_page = "]p",
     prev_page = "[p",

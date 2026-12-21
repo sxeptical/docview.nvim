@@ -564,9 +564,9 @@ function M.locate(lines, where)
   return math.max(1, math.min(#lines, math.floor(where.ratio * #lines) + 1))
 end
 
--- Shows the pages again from `page`, by default the one at the top of the preview.
-local function refresh_preview(s, page)
-  local pbuf = s.preview
+-- Shows the pages of `source` again in the preview buffer `pbuf` from `page`, by default
+-- the one at the top of the preview.
+local function refresh_preview(source, pbuf, page)
   if not pbuf or not vim.api.nvim_buf_is_valid(pbuf) then
     return
   end
@@ -576,7 +576,7 @@ local function refresh_preview(s, page)
   end
   local pages = require("docview.pages")
   local old = pages.state[pbuf] and pages.state[pbuf].dir
-  pages.show(pbuf, s.source, function(err)
+  pages.show(pbuf, source, function(err)
     if vim.api.nvim_buf_is_valid(pbuf) then
       vim.bo[pbuf].modifiable = true
       vim.api.nvim_buf_set_lines(pbuf, 0, -1, false, { "  Preview unavailable: " .. err })
@@ -590,22 +590,29 @@ local function refresh_preview(s, page)
   end
 end
 
-local function open_preview(s, buf, page)
+--- Refreshes the page preview of `source` in `pbuf` (form mode and edit mode share it).
+function M.refresh_preview(source, pbuf, page)
+  return refresh_preview(source, pbuf, page)
+end
+
+--- Opens a page preview of `source` in a split to the right of `buf`, from `page`.
+--- Returns the preview buffer, or nil when previews are off or pages can't be shown.
+function M.open_preview(source, buf, page)
   local pages = require("docview.pages")
-  if not require("docview").config.edit.preview or not pages.available(s.source) then
+  if not require("docview").config.edit.preview or not pages.available(source) then
     return
   end
   local pbuf = vim.api.nvim_create_buf(false, true)
   -- The name is only a label; another buffer may already have it.
-  pcall(vim.api.nvim_buf_set_name, pbuf, "docview-preview://" .. s.source)
+  pcall(vim.api.nvim_buf_set_name, pbuf, "docview-preview://" .. source)
   vim.bo[pbuf].bufhidden = "wipe"
   vim.bo[pbuf].filetype = "docview"
-  vim.b[pbuf].docview = { source = s.source, view = "preview" }
+  vim.b[pbuf].docview = { source = source, view = "preview" }
   local edit_win = vim.fn.bufwinid(buf)
   vim.api.nvim_open_win(pbuf, false, { split = "right", win = edit_win ~= -1 and edit_win or 0 })
-  require("docview").set_keymaps(pbuf, { "toggle_view", "edit" })
-  s.preview = pbuf
-  refresh_preview(s, page or 1)
+  require("docview").set_keymaps(pbuf, { "toggle_view", "edit", "form" })
+  refresh_preview(source, pbuf, page or 1)
+  return pbuf
 end
 
 function M.save(buf, target)
@@ -679,7 +686,7 @@ function M.save(buf, target)
   end
   if target == s.source then
     vim.bo[buf].modified = false
-    refresh_preview(s)
+    refresh_preview(s.source, s.preview)
   end
   notify("saved " .. vim.fn.fnamemodify(target, ":~:."))
 end
@@ -706,6 +713,9 @@ function M.start(buf)
   local state = vim.b[buf].docview
   if not state or state.view == "preview" then
     return notify("not a document buffer", vim.log.levels.WARN)
+  end
+  if state.view == "form" then
+    return notify("can't edit while filling a form; :w saves it, :e returns to the viewer (:e! drops unsaved changes)", vim.log.levels.WARN)
   end
   if M.sessions[buf] then
     return
@@ -792,7 +802,7 @@ function M.start(buf)
       vim.cmd("normal! zz")
     end)
   end
-  open_preview(s, buf, where and where.page)
+  s.preview = M.open_preview(s.source, buf, where and where.page)
   notify(("editing %s as %s. :w saves it (earlier versions: :DocviewHistory), :e returns to the viewer"):format(
     vim.fn.fnamemodify(path, ":t"),
     fmt.kind == "csv" and "CSV" or "Markdown"

@@ -17,6 +17,8 @@ M.config = {
   },
   style_markdown = true,
   markdown_files = true,
+  pdf_backend = "auto",
+  pdf_ocr = true,
   markdown = {
     -- Obsidian-style reading view: properties, callouts, wiki links, tags, stronger headings.
     obsidian = true,
@@ -30,6 +32,7 @@ M.config = {
     max_width = 100,
     chunk_size = 6,
     jobs = 3,
+    threads = 2,
   },
   picker = {
     enabled = true,
@@ -47,8 +50,14 @@ M.config = {
     preview = true,
     backup = "save",
   },
+  form = {
+    -- Let the PDF's JavaScript calculate, validate and format values on save
+    -- (false passes --no-scripts to darkline).
+    scripts = true,
+  },
   keymaps = {
     edit = "i",
+    form = "gf",
     history = "gh",
     next_page = "]p",
     prev_page = "[p",
@@ -263,6 +272,10 @@ function M.register()
     pattern = file_pattern,
     desc = "docview: render documents",
     callback = function(ev)
+      local match = ev.match or ""
+      if vim.startswith(match, "docview-form://") or vim.startswith(match, "docview-preview://") then
+        return
+      end
       claim(patterns, wanted)
       M.render(ev.buf, ev.match)
     end,
